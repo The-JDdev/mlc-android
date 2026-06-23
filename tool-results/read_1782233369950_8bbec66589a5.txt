@@ -1,0 +1,646 @@
+     1→package dev.anilbeesetti.nextplayer.feature.player.service
+     2→
+     3→import android.app.PendingIntent
+     4→import android.content.ContentResolver
+     5→import android.content.Intent
+     6→import android.net.Uri
+     7→import android.os.Bundle
+     8→import androidx.annotation.OptIn
+     9→import androidx.core.net.toUri
+    10→import androidx.media3.common.AudioAttributes
+    11→import androidx.media3.common.C
+    12→import androidx.media3.common.MediaItem
+    13→import androidx.media3.common.MediaMetadata
+    14→import androidx.media3.common.PlaybackParameters
+    15→import androidx.media3.common.Player
+    16→import androidx.media3.common.Player.DISCONTINUITY_REASON_AUTO_TRANSITION
+    17→import androidx.media3.common.Player.DISCONTINUITY_REASON_REMOVE
+    18→import androidx.media3.common.Player.DISCONTINUITY_REASON_SEEK
+    19→import androidx.media3.common.TrackSelectionParameters
+    20→import androidx.media3.common.Tracks
+    21→import androidx.media3.common.util.UnstableApi
+    22→import androidx.media3.exoplayer.DefaultLoadControl
+    23→import androidx.media3.exoplayer.DefaultRenderersFactory
+    24→import androidx.media3.exoplayer.ExoPlayer
+    25→import androidx.media3.exoplayer.SeekParameters
+    26→import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+    27→import androidx.media3.session.CommandButton
+    28→import androidx.media3.session.CommandButton.ICON_UNDEFINED
+    29→import androidx.media3.session.MediaSession
+    30→import androidx.media3.session.MediaSessionService
+    31→import androidx.media3.session.SessionCommand
+    32→import androidx.media3.session.SessionError
+    33→import androidx.media3.session.SessionResult
+    34→import com.google.common.util.concurrent.ListenableFuture
+    35→import dagger.hilt.android.AndroidEntryPoint
+    36→import dev.anilbeesetti.nextplayer.core.common.extensions.deleteFiles
+    37→import dev.anilbeesetti.nextplayer.core.common.extensions.getFilenameFromUri
+    38→import dev.anilbeesetti.nextplayer.core.common.extensions.getLocalSubtitles
+    39→import dev.anilbeesetti.nextplayer.core.common.extensions.getPath
+    40→import dev.anilbeesetti.nextplayer.core.common.extensions.subtitleCacheDir
+    41→import dev.anilbeesetti.nextplayer.core.data.repository.MediaRepository
+    42→import dev.anilbeesetti.nextplayer.core.data.repository.PreferencesRepository
+    43→import dev.anilbeesetti.nextplayer.core.model.DecoderPriority
+    44→import dev.anilbeesetti.nextplayer.core.model.LoopMode
+    45→import dev.anilbeesetti.nextplayer.core.model.PlayerPreferences
+    46→import dev.anilbeesetti.nextplayer.core.model.Resume
+    47→import dev.anilbeesetti.nextplayer.core.ui.R as coreUiR
+    48→import dev.anilbeesetti.nextplayer.feature.player.PlayerActivity
+    49→import dev.anilbeesetti.nextplayer.feature.player.R
+    50→import dev.anilbeesetti.nextplayer.feature.player.extensions.addAdditionalSubtitleConfiguration
+    51→import dev.anilbeesetti.nextplayer.feature.player.extensions.audioTrackIndex
+    52→import dev.anilbeesetti.nextplayer.feature.player.extensions.copy
+    53→import dev.anilbeesetti.nextplayer.feature.player.extensions.getManuallySelectedTrackIndex
+    54→import dev.anilbeesetti.nextplayer.feature.player.extensions.playbackSpeed
+    55→import dev.anilbeesetti.nextplayer.feature.player.extensions.positionMs
+    56→import dev.anilbeesetti.nextplayer.feature.player.extensions.setExtras
+    57→import dev.anilbeesetti.nextplayer.feature.player.extensions.setIsScrubbingModeEnabled
+    58→import dev.anilbeesetti.nextplayer.feature.player.extensions.subtitleTrackIndex
+    59→import dev.anilbeesetti.nextplayer.feature.player.extensions.switchTrack
+    60→import dev.anilbeesetti.nextplayer.feature.player.extensions.uriToSubtitleConfiguration
+    61→import dev.anilbeesetti.nextplayer.feature.player.extensions.videoZoom
+    62→import android.media.audiofx.Equalizer
+    63→import java.io.File
+    64→import javax.inject.Inject
+    65→import kotlinx.coroutines.CoroutineScope
+    66→import kotlinx.coroutines.Dispatchers
+    67→import kotlinx.coroutines.SupervisorJob
+    68→import kotlinx.coroutines.async
+    69→import kotlinx.coroutines.awaitAll
+    70→import kotlinx.coroutines.cancel
+    71→import kotlinx.coroutines.guava.future
+    72→import kotlinx.coroutines.launch
+    73→import kotlinx.coroutines.supervisorScope
+    74→
+    75→@OptIn(UnstableApi::class)
+    76→@AndroidEntryPoint
+    77→class PlayerService : MediaSessionService() {
+    78→
+    79→    private val serviceScope: CoroutineScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    80→    private var mediaSession: MediaSession? = null
+    81→
+    82→    companion object {
+    83→        private const val NOTIFICATION_ID = 1001
+    84→        private const val NOTIFICATION_CHANNEL_ID = "shs_player_playback"
+    85→    }
+    86→
+    87→    @Inject
+    88→    lateinit var preferencesRepository: PreferencesRepository
+    89→
+    90→    @Inject
+    91→    lateinit var mediaRepository: MediaRepository
+    92→
+    93→    private val playerPreferences: PlayerPreferences
+    94→        get() = preferencesRepository.playerPreferences.value
+    95→
+    96→    private val customCommands = CustomCommands.asSessionCommands()
+    97→
+    98→    private var isMediaItemReady = false
+    99→
+   100→    private val playbackStateListener = object : Player.Listener {
+   101→        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+   102→            super.onMediaItemTransition(mediaItem, reason)
+   103→            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) return
+   104→            isMediaItemReady = false
+   105→            mediaItem?.mediaMetadata?.let { metadata ->
+   106→                mediaSession?.player?.setPlaybackSpeed(
+   107→                    metadata.playbackSpeed ?: playerPreferences.defaultPlaybackSpeed,
+   108→                )
+   109→
+   110→                metadata.positionMs?.takeIf { playerPreferences.resume == Resume.YES }?.let {
+   111→                    mediaSession?.player?.seekTo(it)
+   112→                }
+   113→            }
+   114→        }
+   115→
+   116→        override fun onPositionDiscontinuity(
+   117→            oldPosition: Player.PositionInfo,
+   118→            newPosition: Player.PositionInfo,
+   119→            reason: Int,
+   120→        ) {
+   121→            super.onPositionDiscontinuity(oldPosition, newPosition, reason)
+   122→            val oldMediaItem = oldPosition.mediaItem ?: return
+   123→
+   124→            when (reason) {
+   125→                DISCONTINUITY_REASON_SEEK,
+   126→                DISCONTINUITY_REASON_AUTO_TRANSITION,
+   127→                -> {
+   128→                    if (newPosition.mediaItem == null || oldMediaItem == newPosition.mediaItem) return
+   129→
+   130→                    val updatedPosition = oldPosition.positionMs.takeIf { reason == DISCONTINUITY_REASON_SEEK } ?: C.TIME_UNSET
+   131→                    mediaSession?.player?.replaceMediaItem(
+   132→                        oldPosition.mediaItemIndex,
+   133→                        oldMediaItem.copy(positionMs = updatedPosition),
+   134→                    )
+   135→                    serviceScope.launch {
+   136→                        mediaRepository.updateMediumPosition(
+   137→                            uri = oldMediaItem.mediaId,
+   138→                            position = updatedPosition,
+   139→                        )
+   140→                    }
+   141→                }
+   142→
+   143→                DISCONTINUITY_REASON_REMOVE -> {
+   144→                    serviceScope.launch {
+   145→                        mediaRepository.updateMediumPosition(
+   146→                            uri = oldMediaItem.mediaId,
+   147→                            position = oldPosition.positionMs,
+   148→                        )
+   149→                    }
+   150→                }
+   151→                else -> return
+   152→            }
+   153→        }
+   154→
+   155→        override fun onTracksChanged(tracks: Tracks) {
+   156→            super.onTracksChanged(tracks)
+   157→            if (!isMediaItemReady && tracks.groups.isNotEmpty()) {
+   158→                isMediaItemReady = true
+   159→
+   160→                if (!playerPreferences.rememberSelections) return
+   161→                mediaSession?.player?.mediaMetadata?.audioTrackIndex?.let {
+   162→                    mediaSession?.player?.switchTrack(C.TRACK_TYPE_AUDIO, it)
+   163→                }
+   164→                mediaSession?.player?.mediaMetadata?.subtitleTrackIndex?.let {
+   165→                    mediaSession?.player?.switchTrack(C.TRACK_TYPE_TEXT, it)
+   166→                }
+   167→            }
+   168→        }
+   169→
+   170→        override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) {
+   171→            super.onTrackSelectionParametersChanged(parameters)
+   172→            val player = mediaSession?.player ?: return
+   173→            val currentMediaItem = player.currentMediaItem ?: return
+   174→
+   175→            val audioTrackIndex = player.getManuallySelectedTrackIndex(C.TRACK_TYPE_AUDIO)
+   176→            val subtitleTrackIndex = player.getManuallySelectedTrackIndex(C.TRACK_TYPE_TEXT)
+   177→
+   178→            if (audioTrackIndex != null) {
+   179→                serviceScope.launch {
+   180→                    mediaRepository.updateMediumAudioTrack(
+   181→                        uri = currentMediaItem.mediaId,
+   182→                        audioTrackIndex = audioTrackIndex,
+   183→                    )
+   184→                }
+   185→            }
+   186→
+   187→            if (subtitleTrackIndex != null) {
+   188→                serviceScope.launch {
+   189→                    mediaRepository.updateMediumSubtitleTrack(
+   190→                        uri = currentMediaItem.mediaId,
+   191→                        subtitleTrackIndex = subtitleTrackIndex,
+   192→                    )
+   193→                }
+   194→            }
+   195→
+   196→            player.replaceMediaItem(
+   197→                player.currentMediaItemIndex,
+   198→                currentMediaItem.copy(
+   199→                    audioTrackIndex = audioTrackIndex,
+   200→                    subtitleTrackIndex = subtitleTrackIndex,
+   201→                ),
+   202→            )
+   203→        }
+   204→
+   205→        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+   206→            super.onPlaybackParametersChanged(playbackParameters)
+   207→            val player = mediaSession?.player ?: return
+   208→            val currentMediaItem = player.currentMediaItem ?: return
+   209→            val playbackSpeed = playbackParameters.speed
+   210→
+   211→            serviceScope.launch {
+   212→                mediaRepository.updateMediumPlaybackSpeed(
+   213→                    uri = currentMediaItem.mediaId,
+   214→                    playbackSpeed = playbackSpeed,
+   215→                )
+   216→            }
+   217→            player.replaceMediaItem(
+   218→                player.currentMediaItemIndex,
+   219→                currentMediaItem.copy(playbackSpeed = playbackSpeed),
+   220→            )
+   221→        }
+   222→
+   223→        override fun onPlaybackStateChanged(playbackState: Int) {
+   224→            super.onPlaybackStateChanged(playbackState)
+   225→
+   226→            if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+   227→                mediaSession?.player?.trackSelectionParameters = TrackSelectionParameters.DEFAULT
+   228→                mediaSession?.player?.setPlaybackSpeed(playerPreferences.defaultPlaybackSpeed)
+   229→            }
+   230→
+   231→            if (playbackState == Player.STATE_READY) {
+   232→                mediaSession?.player?.let {
+   233→                    serviceScope.launch {
+   234→                        mediaRepository.updateMediumLastPlayedTime(
+   235→                            uri = it.currentMediaItem?.mediaId ?: return@launch,
+   236→                            lastPlayedTime = System.currentTimeMillis(),
+   237→                        )
+   238→                    }
+   239→                }
+   240→            }
+   241→        }
+   242→
+   243→        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+   244→            super.onPlayWhenReadyChanged(playWhenReady, reason)
+   245→
+   246→            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+   247→                if (mediaSession?.player?.repeatMode != Player.REPEAT_MODE_OFF) {
+   248→                    mediaSession?.player?.seekTo(0)
+   249→                    mediaSession?.player?.play()
+   250→                    return
+   251→                }
+   252→                mediaSession?.run {
+   253→                    player.clearMediaItems()
+   254→                    player.stop()
+   255→                }
+   256→                stopSelf()
+   257→            }
+   258→        }
+   259→
+   260→        override fun onIsPlayingChanged(isPlaying: Boolean) {
+   261→            super.onIsPlayingChanged(isPlaying)
+   262→            mediaSession?.run {
+   263→                serviceScope.launch {
+   264→                    mediaRepository.updateMediumPosition(
+   265→                        uri = player.currentMediaItem?.mediaId ?: return@launch,
+   266→                        position = player.currentPosition,
+   267→                    )
+   268→                }
+   269→            }
+   270→        }
+   271→
+   272→        override fun onRepeatModeChanged(repeatMode: Int) {
+   273→            super.onRepeatModeChanged(repeatMode)
+   274→            serviceScope.launch {
+   275→                preferencesRepository.updatePlayerPreferences {
+   276→                    it.copy(
+   277→                        loopMode = when (repeatMode) {
+   278→                            Player.REPEAT_MODE_OFF -> LoopMode.OFF
+   279→                            Player.REPEAT_MODE_ONE -> LoopMode.ONE
+   280→                            Player.REPEAT_MODE_ALL -> LoopMode.ALL
+   281→                            else -> LoopMode.OFF
+   282→                        },
+   283→                    )
+   284→                }
+   285→            }
+   286→        }
+   287→    }
+   288→
+   289→    private val mediaSessionCallback = object : MediaSession.Callback {
+   290→        override fun onConnect(
+   291→            session: MediaSession,
+   292→            controller: MediaSession.ControllerInfo,
+   293→        ): MediaSession.ConnectionResult {
+   294→            val connectionResult = super.onConnect(session, controller)
+   295→            return MediaSession.ConnectionResult.accept(
+   296→                connectionResult.availableSessionCommands
+   297→                    .buildUpon()
+   298→                    .addSessionCommands(customCommands)
+   299→                    .build(),
+   300→                connectionResult.availablePlayerCommands,
+   301→            )
+   302→        }
+   303→
+   304→        override fun onSetMediaItems(
+   305→            mediaSession: MediaSession,
+   306→            controller: MediaSession.ControllerInfo,
+   307→            mediaItems: MutableList<MediaItem>,
+   308→            startIndex: Int,
+   309→            startPositionMs: Long,
+   310→        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = serviceScope.future(Dispatchers.Default) {
+   311→            val updatedMediaItems = updatedMediaItemsWithMetadata(mediaItems)
+   312→            return@future MediaSession.MediaItemsWithStartPosition(updatedMediaItems, startIndex, startPositionMs)
+   313→        }
+   314→
+   315→        override fun onAddMediaItems(
+   316→            mediaSession: MediaSession,
+   317→            controller: MediaSession.ControllerInfo,
+   318→            mediaItems: MutableList<MediaItem>,
+   319→        ): ListenableFuture<MutableList<MediaItem>> = serviceScope.future(Dispatchers.Default) {
+   320→            val updatedMediaItems = updatedMediaItemsWithMetadata(mediaItems)
+   321→            return@future updatedMediaItems.toMutableList()
+   322→        }
+   323→
+   324→        override fun onCustomCommand(
+   325→            session: MediaSession,
+   326→            controller: MediaSession.ControllerInfo,
+   327→            customCommand: SessionCommand,
+   328→            args: Bundle,
+   329→        ): ListenableFuture<SessionResult> = serviceScope.future {
+   330→            val command = CustomCommands.fromSessionCommand(customCommand)
+   331→                ?: return@future SessionResult(SessionError.ERROR_BAD_VALUE)
+   332→
+   333→            when (command) {
+   334→                CustomCommands.ADD_SUBTITLE_TRACK -> {
+   335→                    val subtitleUri = args.getString(CustomCommands.SUBTITLE_TRACK_URI_KEY)?.toUri()
+   336→                        ?: return@future SessionResult(SessionError.ERROR_BAD_VALUE)
+   337→
+   338→                    val newSubConfiguration = uriToSubtitleConfiguration(
+   339→                        uri = subtitleUri,
+   340→                        subtitleEncoding = playerPreferences.subtitleTextEncoding,
+   341→                    )
+   342→                    mediaSession?.player?.let { player ->
+   343→                        val currentMediaItem = player.currentMediaItem ?: return@let
+   344→                        val textTracks = player.currentTracks.groups.filter {
+   345→                            it.type == C.TRACK_TYPE_TEXT && it.isSupported
+   346→                        }
+   347→
+   348→                        mediaRepository.updateMediumPosition(
+   349→                            uri = currentMediaItem.mediaId,
+   350→                            position = player.currentPosition,
+   351→                        )
+   352→                        mediaRepository.updateMediumSubtitleTrack(
+   353→                            uri = currentMediaItem.mediaId,
+   354→                            subtitleTrackIndex = textTracks.size,
+   355→                        )
+   356→                        mediaRepository.addExternalSubtitleToMedium(
+   357→                            uri = currentMediaItem.mediaId,
+   358→                            subtitleUri = subtitleUri,
+   359→                        )
+   360→                        player.addAdditionalSubtitleConfiguration(newSubConfiguration)
+   361→                    }
+   362→                    return@future SessionResult(SessionResult.RESULT_SUCCESS)
+   363→                }
+   364→
+   365→                CustomCommands.SET_SKIP_SILENCE_ENABLED -> {
+   366→                    val enabled = args.getBoolean(CustomCommands.SKIP_SILENCE_ENABLED_KEY)
+   367→                    mediaSession?.player?.skipSilenceEnabled = enabled
+   368→                    mediaSession?.sessionExtras = Bundle().apply {
+   369→                        putBoolean(CustomCommands.SKIP_SILENCE_ENABLED_KEY, enabled)
+   370→                    }
+   371→                    return@future SessionResult(SessionResult.RESULT_SUCCESS)
+   372→                }
+   373→
+   374→                CustomCommands.GET_SKIP_SILENCE_ENABLED -> {
+   375→                    val enabled = mediaSession?.player?.skipSilenceEnabled ?: false
+   376→                    return@future SessionResult(
+   377→                        SessionResult.RESULT_SUCCESS,
+   378→                        Bundle().apply {
+   379→                            putBoolean(CustomCommands.SKIP_SILENCE_ENABLED_KEY, enabled)
+   380→                        },
+   381→                    )
+   382→                }
+   383→
+   384→                CustomCommands.SET_IS_SCRUBBING_MODE_ENABLED -> {
+   385→                    val enabled = args.getBoolean(CustomCommands.IS_SCRUBBING_MODE_ENABLED_KEY)
+   386→                    mediaSession?.player?.setIsScrubbingModeEnabled(enabled)
+   387→                    return@future SessionResult(SessionResult.RESULT_SUCCESS)
+   388→                }
+   389→
+   390→                CustomCommands.GET_AUDIO_SESSION_ID -> {
+   391→                    val audioSessionId = mediaSession?.player?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+   392→                    return@future SessionResult(
+   393→                        SessionResult.RESULT_SUCCESS,
+   394→                        Bundle().apply {
+   395→                            putInt(CustomCommands.AUDIO_SESSION_ID_KEY, audioSessionId)
+   396→                        },
+   397→                    )
+   398→                }
+   399→
+   400→                CustomCommands.STOP_PLAYER_SESSION -> {
+   401→                    mediaSession?.run {
+   402→                        serviceScope.launch {
+   403→                            mediaRepository.updateMediumPosition(
+   404→                                uri = player.currentMediaItem?.mediaId ?: return@launch,
+   405→                                position = player.currentPosition,
+   406→                            )
+   407→                        }
+   408→                    }
+   409→                    mediaSession?.run {
+   410→                        player.clearMediaItems()
+   411→                        player.stop()
+   412→                    }
+   413→                    stopSelf()
+   414→                    return@future SessionResult(SessionResult.RESULT_SUCCESS)
+   415→                }
+   416→            }
+   417→        }
+   418→    }
+   419→
+   420→    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+   421→
+   422→    override fun onCreate() {
+   423→        super.onCreate()
+   424→        // Create notification channel — required for O+ and ensures our custom logo
+   425→        // notification actually shows up.
+   426→        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+   427→            val channel = android.app.NotificationChannel(
+   428→                NOTIFICATION_CHANNEL_ID,
+   429→                "SHS Player Playback",
+   430→                android.app.NotificationManager.IMPORTANCE_LOW,
+   431→            ).apply {
+   432→                description = "Background video playback controls"
+   433→                setShowBadge(false)
+   434→            }
+   435→            val nm = getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
+   436→            nm.createNotificationChannel(channel)
+   437→        }
+   438→        // Use DefaultRenderersFactory instead of NextRenderersFactory — fixes broken seeking.
+   439→        // The previous ffmpeg-based NextRenderersFactory had known seek issues with several
+   440→        // containers (mkv, mp4 with B-frames). DefaultRenderersFactory uses MediaCodec hardware
+   441→        // decoders which give smooth, keyframe-accurate seeking on all Android versions.
+   442→        val renderersFactory = DefaultRenderersFactory(applicationContext)
+   443→            .setEnableDecoderFallback(true)
+   444→            .setExtensionRendererMode(
+   445→                when (playerPreferences.decoderPriority) {
+   446→                    DecoderPriority.DEVICE_ONLY -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+   447→                    DecoderPriority.PREFER_DEVICE -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+   448→                    DecoderPriority.PREFER_APP -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+   449→                },
+   450→            )
+   451→
+   452→        val trackSelector = DefaultTrackSelector(applicationContext).apply {
+   453→            setParameters(
+   454→                buildUponParameters()
+   455→                    .setPreferredAudioLanguage(playerPreferences.preferredAudioLanguage)
+   456→                    .setPreferredTextLanguage(playerPreferences.preferredSubtitleLanguage),
+   457→            )
+   458→        }
+   459→
+   460→        val loadControl = DefaultLoadControl.Builder()
+   461→            .setBufferDurationsMs(
+   462→                50000,  // minBufferMs — must be >= bufferForPlaybackAfterRebufferMs (ExoPlayer constraint)
+   463→                50000,  // maxBufferMs — large for poorly-encoded videos
+   464→                2500,   // bufferForPlaybackMs
+   465→                5000,   // bufferForPlaybackAfterRebufferMs
+   466→            )
+   467→            .setPrioritizeTimeOverSizeThresholds(true)
+   468→            .setBackBuffer(30000, true)  // keep 30s back-buffer for instant rewind
+   469→            .build()
+   470→
+   471→        val player = ExoPlayer.Builder(applicationContext)
+   472→            .setRenderersFactory(renderersFactory)
+   473→            .setTrackSelector(trackSelector)
+   474→            .setLoadControl(loadControl)
+   475→            .setSeekBackIncrementMs(10000)
+   476→            .setSeekForwardIncrementMs(10000)
+   477→            .setAudioAttributes(
+   478→                AudioAttributes.Builder()
+   479→                    .setUsage(C.USAGE_MEDIA)
+   480→                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+   481→                    .build(),
+   482→                playerPreferences.requireAudioFocus,
+   483→            )
+   484→            .setHandleAudioBecomingNoisy(playerPreferences.pauseOnHeadsetDisconnect)
+   485→            .setSeekBackIncrementMs(10000)
+   486→            .setSeekForwardIncrementMs(10000)
+   487→            .build()
+   488→            .also {
+   489→                it.addListener(playbackStateListener)
+   490→                it.pauseAtEndOfMediaItems = !playerPreferences.autoplay
+   491→                it.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+   492→                it.repeatMode = when (playerPreferences.loopMode) {
+   493→                    LoopMode.OFF -> Player.REPEAT_MODE_OFF
+   494→                    LoopMode.ONE -> Player.REPEAT_MODE_ONE
+   495→                    LoopMode.ALL -> Player.REPEAT_MODE_ALL
+   496→                }
+   497→            }
+   498→
+   499→        try {
+   500→            mediaSession = MediaSession.Builder(this, player).apply {
+   501→                setSessionActivity(
+   502→                    PendingIntent.getActivity(
+   503→                        this@PlayerService,
+   504→                        0,
+   505→                        Intent(this@PlayerService, PlayerActivity::class.java),
+   506→                        PendingIntent.FLAG_IMMUTABLE,
+   507→                    ),
+   508→                )
+   509→                setCallback(mediaSessionCallback)
+   510→                setCustomLayout(
+   511→                    listOf(
+   512→                        CommandButton.Builder(ICON_UNDEFINED)
+   513→                            .setCustomIconResId(coreUiR.drawable.ic_close)
+   514→                            .setDisplayName(getString(coreUiR.string.stop_player_session))
+   515→                            .setSessionCommand(CustomCommands.STOP_PLAYER_SESSION.sessionCommand)
+   516→                            .setEnabled(true)
+   517→                            .build(),
+   518→                    ),
+   519→                )
+   520→            }.build()
+   521→
+   522→            // Custom notification provider — uses SHS Player logo (ic_notification_logo)
+   523→            // as the small notification icon, replacing the generic Android video icon.
+   524→            // Phase 6 fix: notification now shows the app's actual logo.
+   525→            try {
+   526→                val provider = androidx.media3.session.DefaultMediaNotificationProvider
+   527→                    .Builder(this)
+   528→                    .setNotificationIdProvider(
+   529→                        androidx.media3.session.DefaultMediaNotificationProvider.NotificationIdProvider { _ -> NOTIFICATION_ID },
+   530→                    )
+   531→                    .setChannelId(NOTIFICATION_CHANNEL_ID)
+   532→                    .build()
+   533→                // setSmallIcon is an instance method, not a builder method (Media3 1.9.2 API)
+   534→                provider.setSmallIcon(coreUiR.drawable.ic_notification_logo)
+   535→                this.setMediaNotificationProvider(provider)
+   536→            } catch (e: Exception) {
+   537→                android.util.Log.w("PlayerService", "Custom notification provider setup failed", e)
+   538→            }
+   539→        } catch (e: Exception) {
+   540→            e.printStackTrace()
+   541→        }
+   542→    }
+   543→
+   544→    override fun onTaskRemoved(rootIntent: Intent?) {
+   545→        val player = mediaSession?.player!!
+   546→        if (!player.playWhenReady || player.mediaItemCount == 0 || player.playbackState == Player.STATE_ENDED) {
+   547→            stopSelf()
+   548→        }
+   549→    }
+   550→
+   551→    override fun onDestroy() {
+   552→        super.onDestroy()
+   553→        mediaSession?.run {
+   554→            player.clearMediaItems()
+   555→            player.stop()
+   556→            player.removeListener(playbackStateListener)
+   557→            player.release()
+   558→            release()
+   559→            mediaSession = null
+   560→        }
+   561→        subtitleCacheDir.deleteFiles()
+   562→        serviceScope.cancel()
+   563→    }
+   564→
+   565→    private suspend fun updatedMediaItemsWithMetadata(
+   566→        mediaItems: List<MediaItem>,
+   567→    ): List<MediaItem> = supervisorScope {
+   568→        mediaItems.map { mediaItem ->
+   569→            async {
+   570→                val uri = mediaItem.mediaId.toUri()
+   571→                val video = mediaRepository.getVideoByUri(uri = mediaItem.mediaId)
+   572→                val videoState = mediaRepository.getVideoState(uri = mediaItem.mediaId)
+   573→
+   574→                val externalSubs = videoState?.externalSubs ?: emptyList()
+   575→                val localSubs = (videoState?.path ?: getPath(uri))?.let {
+   576→                    File(it).getLocalSubtitles(
+   577→                        context = this@PlayerService,
+   578→                        excludeSubsList = externalSubs,
+   579→                    )
+   580→                } ?: emptyList()
+   581→
+   582→                val existingSubConfigurations = mediaItem.localConfiguration?.subtitleConfigurations ?: emptyList()
+   583→                val subConfigurations = (localSubs + externalSubs).map { subtitleUri ->
+   584→                    uriToSubtitleConfiguration(
+   585→                        uri = subtitleUri,
+   586→                        subtitleEncoding = playerPreferences.subtitleTextEncoding,
+   587→                    )
+   588→                }
+   589→
+   590→                val title = mediaItem.mediaMetadata.title ?: video?.nameWithExtension ?: getFilenameFromUri(uri)
+   591→                val artwork = video?.thumbnailPath?.toUri() ?: Uri.Builder().apply {
+   592→                    val defaultArtwork = R.drawable.artwork_default
+   593→                    scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
+   594→                    authority(resources.getResourcePackageName(defaultArtwork))
+   595→                    appendPath(resources.getResourceTypeName(defaultArtwork))
+   596→                    appendPath(resources.getResourceEntryName(defaultArtwork))
+   597→                }.build()
+   598→
+   599→                val positionMs = mediaItem.mediaMetadata.positionMs ?: videoState?.position
+   600→                val videoScale = mediaItem.mediaMetadata.videoZoom ?: videoState?.videoScale
+   601→                val playbackSpeed = mediaItem.mediaMetadata.playbackSpeed ?: videoState?.playbackSpeed
+   602→                val audioTrackIndex = mediaItem.mediaMetadata.audioTrackIndex ?: videoState?.audioTrackIndex
+   603→                val subtitleTrackIndex = mediaItem.mediaMetadata.subtitleTrackIndex ?: videoState?.subtitleTrackIndex
+   604→
+   605→                mediaItem.buildUpon().apply {
+   606→                    setSubtitleConfigurations(existingSubConfigurations + subConfigurations)
+   607→                    setMediaMetadata(
+   608→                        MediaMetadata.Builder().apply {
+   609→                            setTitle(title)
+   610→                            setArtworkUri(artwork)
+   611→                            setExtras(
+   612→                                positionMs = positionMs,
+   613→                                videoScale = videoScale,
+   614→                                playbackSpeed = playbackSpeed,
+   615→                                audioTrackIndex = audioTrackIndex,
+   616→                                subtitleTrackIndex = subtitleTrackIndex,
+   617→                            )
+   618→                        }.build(),
+   619→                    )
+   620→                }.build()
+   621→            }
+   622→        }.awaitAll()
+   623→    }
+   624→}
+   625→
+   626→@get:UnstableApi
+   627→private val Player.audioSessionId: Int
+   628→    get() = when (this) {
+   629→        is ExoPlayer -> this.audioSessionId
+   630→        else -> C.AUDIO_SESSION_ID_UNSET
+   631→    }
+   632→
+   633→@get:UnstableApi
+   634→@set:UnstableApi
+   635→private var Player.skipSilenceEnabled: Boolean
+   636→    @OptIn(UnstableApi::class)
+   637→    get() = when (this) {
+   638→        is ExoPlayer -> this.skipSilenceEnabled
+   639→        else -> false
+   640→    }
+   641→    set(value) {
+   642→        when (this) {
+   643→            is ExoPlayer -> this.skipSilenceEnabled = value
+   644→        }
+   645→    }
+   646→

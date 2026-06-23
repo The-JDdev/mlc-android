@@ -1,0 +1,770 @@
+     1→package dev.anilbeesetti.nextplayer.ui
+     2→
+     3→import android.Manifest
+     4→import android.content.Context
+     5→import android.content.Intent
+     6→import android.graphics.Bitmap
+     7→import android.graphics.Color
+     8→import android.net.Uri
+     9→import android.net.wifi.WifiManager
+    10→import android.os.Build
+    11→import android.provider.MediaStore
+    12→import androidx.activity.compose.rememberLauncherForActivityResult
+    13→import androidx.activity.result.contract.ActivityResultContracts
+    14→import androidx.compose.foundation.Image
+    15→import androidx.compose.foundation.background
+    16→import androidx.compose.foundation.clickable
+    17→import androidx.compose.foundation.layout.*
+    18→import androidx.compose.foundation.lazy.LazyColumn
+    19→import androidx.compose.foundation.lazy.items
+    20→import androidx.compose.foundation.shape.RoundedCornerShape
+    21→import androidx.compose.material3.*
+    22→import androidx.compose.runtime.*
+    23→import androidx.compose.ui.Alignment
+    24→import androidx.compose.ui.Modifier
+    25→import androidx.compose.ui.graphics.asImageBitmap
+    26→import androidx.compose.ui.platform.LocalContext
+    27→import androidx.compose.ui.text.font.FontWeight
+    28→import androidx.compose.ui.text.style.TextAlign
+    29→import androidx.compose.ui.text.style.TextOverflow
+    30→import androidx.compose.ui.unit.dp
+    31→import androidx.compose.ui.unit.sp
+    32→import com.google.accompanist.permissions.ExperimentalPermissionsApi
+    33→import com.google.accompanist.permissions.rememberMultiplePermissionsState
+    34→import com.google.zxing.BarcodeFormat
+    35→import com.google.zxing.EncodeHintType
+    36→import com.google.zxing.WriterException
+    37→import com.google.zxing.qrcode.QRCodeWriter
+    38→import dev.anilbeesetti.nextplayer.core.ui.designsystem.NextIcons
+    39→import kotlinx.coroutines.Dispatchers
+    40→import kotlinx.coroutines.launch
+    41→import kotlinx.coroutines.withContext
+    42→import fi.iki.elonen.NanoHTTPD
+    43→import fi.iki.elonen.NanoHTTPD.IHTTPSession
+    44→import fi.iki.elonen.NanoHTTPD.Response
+    45→import java.io.File
+    46→import java.io.InputStream
+    47→import java.net.ServerSocket
+    48→import java.net.Socket
+    49→import java.net.URL
+    50→import java.util.UUID
+    51→
+    52→fun generateQrCodeBitmap(content: String, size: Int = 512): Bitmap? {
+    53→    return try {
+    54→        val hints = hashMapOf<EncodeHintType, Any>().apply {
+    55→            put(EncodeHintType.CHARACTER_SET, "UTF-8")
+    56→            put(EncodeHintType.MARGIN, 2)
+    57→        }
+    58→        val writer = QRCodeWriter()
+    59→        val bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE, size, size, hints)
+    60→        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
+    61→        for (x in 0 until size) {
+    62→            for (y in 0 until size) {
+    63→                bitmap.setPixel(x, y, if (bitMatrix[x, y]) Color.BLACK else Color.WHITE)
+    64→            }
+    65→        }
+    66→        bitmap
+    67→    } catch (e: WriterException) { null }
+    68→}
+    69→
+    70→fun getWifiIpAddress(context: Context): String? {
+    71→    val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+    72→    val ip = wm.connectionInfo.ipAddress
+    73→    if (ip == 0) return null
+    74→    return String.format("%d.%d.%d.%d", ip and 0xff, ip shr 8 and 0xff, ip shr 16 and 0xff, ip shr 24 and 0xff)
+    75→}
+    76→
+    77→data class SelectedMediaItem(val uri: Uri, val name: String, val size: Long, val type: String)
+    78→
+    79→fun scanFileToMediaStore(context: Context, file: File) {
+    80→    val ext = file.name.substringAfterLast('.', "").lowercase()
+    81→    val mimeType = android.webkit.MimeTypeMap.getSingleton()
+    82→        .getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    83→    android.media.MediaScannerConnection.scanFile(
+    84→        context,
+    85→        arrayOf(file.absolutePath),
+    86→        arrayOf(mimeType),
+    87→    ) { _, _ -> /* scan complete */ }
+    88→}
+    89→
+    90→// formatFileSize is defined in MusicScreen.kt — reuse from there
+    91→
+    92→fun queryMediaItems(context: Context, uri: Uri, mediaType: String): SelectedMediaItem? {
+    93→    return runCatching {
+    94→        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+    95→            if (!cursor.moveToFirst()) return null
+    96→            val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+    97→            val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+    98→            val name = if (nameIdx >= 0) cursor.getString(nameIdx) ?: "file" else "file"
+    99→            val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
+   100→            SelectedMediaItem(uri, name, size, mediaType)
+   101→        }
+   102→    }.getOrNull()
+   103→}
+   104→
+   105→class VaultHttpServer(
+   106→    private val context: Context,
+   107→    port: Int = 8080,
+   108→) : fi.iki.elonen.NanoHTTPD(port) {
+   109→
+   110→    val authToken: String = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+   111→    val receivedFiles = mutableListOf<File>()
+   112→    var onFileReceived: ((File) -> Unit)? = null
+   113→
+   114→    private val uploadHtml: String by lazy {
+   115→        """<!DOCTYPE html>
+   116→<html lang="en">
+   117→<head>
+   118→<meta charset="utf-8">
+   119→<meta name="viewport" content="width=device-width,initial-scale=1">
+   120→<title>SHS Player — File Upload</title>
+   121→<style>
+   122→body{font-family:system-ui,sans-serif;background:#111;color:#eee;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;box-sizing:border-box}
+   123→h1{color:#4fc3f7;margin-bottom:8px}
+   124→p{color:#aaa;margin-bottom:24px}
+   125→.card{background:#1e1e1e;border-radius:16px;padding:32px;max-width:480px;width:100%;box-shadow:0 8px 32px #0008}
+   126→label{display:block;margin-bottom:8px;font-weight:600}
+   127→input[type=file]{width:100%;padding:12px;background:#2a2a2a;border:1.5px dashed #4fc3f7;border-radius:8px;color:#eee;cursor:pointer;margin-bottom:20px;box-sizing:border-box}
+   128→button{width:100%;padding:14px;background:#4fc3f7;color:#000;border:none;border-radius:8px;font-size:16px;font-weight:700;cursor:pointer}
+   129→button:hover{background:#81d4fa}
+   130→.status{margin-top:16px;text-align:center;color:#81c784;min-height:24px}
+   131→</style>
+   132→</head>
+   133→<body>
+   134→<div class="card">
+   135→<h1>📱 SHS Player</h1>
+   136→<p>Upload files to the Privacy Vault on this device</p>
+   137→<form method="POST" enctype="multipart/form-data" action="/upload?token=$authToken" id="form">
+   138→<label>Select files to upload:</label>
+   139→<input type="file" name="files" multiple accept="video/*,audio/*">
+   140→<button type="submit">Upload to Vault</button>
+   141→</form>
+   142→<div class="status" id="status"></div>
+   143→</div>
+   144→<script>
+   145→document.getElementById('form').onsubmit=function(){
+   146→  document.getElementById('status').textContent='Uploading…';
+   147→};
+   148→</script>
+   149→</body>
+   150→</html>"""
+   151→    }
+   152→
+   153→    private fun extractToken(session: IHTTPSession): String {
+   154→        // 1) Check query parameters from URI
+   155→        val uri = session.uri ?: ""
+   156→        val queryToken = Uri.parse(uri).getQueryParameter("token") ?: ""
+   157→        if (queryToken.isNotEmpty()) return queryToken
+   158→        // 2) Check session.parms (NanoHTTPD puts query params here)
+   159→        val parmsToken = session.parms["token"] ?: ""
+   160→        if (parmsToken.isNotEmpty()) return parmsToken
+   161→        // 3) Check X-Auth-Token header (for octet-stream uploads)
+   162→        val headerToken = session.headers["x-auth-token"] ?: ""
+   163→        return headerToken
+   164→    }
+   165→
+   166→    override fun serve(session: IHTTPSession): Response {
+   167→        val method = session.method
+   168→        val uri = session.uri
+   169→        val params = session.parms
+   170→        val contentType = session.headers["content-type"] ?: ""
+   171→
+   172→        return when {
+   173→            // GET / — serve the upload HTML page
+   174→            method == Method.GET && (uri == "/" || uri == "") -> {
+   175→                newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", uploadHtml)
+   176→            }
+   177→
+   178→            // POST /upload — receive files (multipart form data)
+   179→            method == Method.POST && uri.startsWith("/upload") && contentType.contains("multipart/form-data", ignoreCase = true) -> {
+   180→                // Auth token check
+   181→                val token = extractToken(session)
+   182→                if (token != authToken) {
+   183→                    return newFixedLengthResponse(Response.Status.FORBIDDEN, "text/plain", "403 Forbidden — invalid token")
+   184→                }
+   185→                try {
+   186→                    val files = mutableMapOf<String, String>()
+   187→                    session.parseBody(files)
+   188→                    val uploadDir = getVaultDir(context, "videos").also { it.mkdirs() }
+   189→                    var savedCount = 0
+   190→                    files.forEach { (key, tmpPath) ->
+   191→                        val originalName = params[key] ?: session.parms[key] ?: key
+   192→                        // Path traversal protection — strip any directory components
+   193→                        val safeName = java.io.File(originalName).name
+   194→                            .replace("..", "").replace("/", "").replace("\\", "")
+   195→                            .ifBlank { "upload_${System.currentTimeMillis()}" }
+   196→                        val destFile = java.io.File(uploadDir, "${System.currentTimeMillis()}_$safeName")
+   197→                        java.io.File(tmpPath).copyTo(destFile, overwrite = true)
+   198→                        synchronized(receivedFiles) { receivedFiles.add(destFile) }
+   199→                        onFileReceived?.invoke(destFile)
+   200→                        scanFileToMediaStore(context, destFile)
+   201→                        savedCount++
+   202→                    }
+   203→                    newFixedLengthResponse(
+   204→                        Response.Status.OK, "text/html; charset=utf-8",
+   205→                        """<html><body style="font-family:system-ui;background:#111;color:#eee;text-align:center;padding:40px">
+   206→<h2 style="color:#81c784">✓ $savedCount file(s) saved to vault!</h2>
+   207→<a href="/" style="color:#4fc3f7">Upload more</a></body></html>"""
+   208→                    )
+   209→                } catch (e: Exception) {
+   210→                    newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "text/plain", "Upload error: ${e.message}")
+   211→                }
+   212→            }
+   213→
+   214→            // POST /upload — receive files (application/octet-stream from sender app)
+   215→            method == Method.POST && uri.startsWith("/upload") && contentType.contains("application/octet-stream", ignoreCase = true) -> {
+   216→                val token = extractToken(session)
+   217→                if (token != authToken) {
+   218→                    return newFixedLengthResponse(Response.Status.FORBIDDEN, "text/plain", "403 Forbidden — invalid token")
+   219→                }
+   220→                try {
+   221→                    val filename = session.headers["x-filename"] ?: "upload_${System.currentTimeMillis()}"
+   222→                    // Path traversal protection
+   223→                    val safeName = java.io.File(filename).name
+   224→                        .replace("..", "").replace("/", "").replace("\\", "")
+   225→                        .ifBlank { "upload_${System.currentTimeMillis()}" }
+   226→                    val uploadDir = getVaultDir(context, "videos").also { it.mkdirs() }
+   227→                    val destFile = java.io.File(uploadDir, "${System.currentTimeMillis()}_$safeName")
+   228→                    val files = mutableMapOf<String, String>()
+   229→                    session.parseBody(files)
+   230→                    // parseBody stores the data in a temp file; find it
+   231→                    val tmpPath = files.values.firstOrNull()
+   232→                    if (tmpPath != null) {
+   233→                        java.io.File(tmpPath).copyTo(destFile, overwrite = true)
+   234→                    } else {
+   235→                        // Fallback: read from input stream directly
+   236→                        val bodySize = session.headers["content-length"]?.toLongOrNull() ?: 0L
+   237→                        if (bodySize > 0L) {
+   238→                            destFile.outputStream().use { out ->
+   239→                                session.inputStream?.copyTo(out)
+   240→                            }
+   241→                        }
+   242→                    }
+   243→                    synchronized(receivedFiles) { receivedFiles.add(destFile) }
+   244→                    onFileReceived?.invoke(destFile)
+   245→                    scanFileToMediaStore(context, destFile)
+   246→                    newFixedLengthResponse(Response.Status.OK, "text/plain", "OK")
+   247→                } catch (e: Exception) {
+   248→                    newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "text/plain", "Upload error: ${e.message}")
+   249→                }
+   250→            }
+   251→
+   252→            else -> newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "404 Not Found")
+   253→        }
+   254→    }
+   255→}
+   256→
+   257→@OptIn(ExperimentalPermissionsApi::class, ExperimentalMaterial3Api::class)
+   258→@Composable
+   259→fun FileTransferScreen(
+   260→    modifier: Modifier = Modifier,
+   261→    onNavigateUp: () -> Unit,
+   262→) {
+   263→    val context = LocalContext.current
+   264→    var currentView by remember { mutableStateOf<TransferView>(TransferView.Main) }
+   265→
+   266→    Column(modifier = modifier.fillMaxSize()) {
+   267→        TopAppBar(
+   268→            title = { Text("File Transfer") },
+   269→            navigationIcon = {
+   270→                IconButton(onClick = {
+   271→                    if (currentView == TransferView.Main) onNavigateUp()
+   272→                    else currentView = TransferView.Main
+   273→                }) {
+   274→                    Icon(NextIcons.ArrowBack, contentDescription = "Back")
+   275→                }
+   276→            },
+   277→        )
+   278→        when (currentView) {
+   279→            TransferView.Main -> MainTransferView(
+   280→                onSend = { currentView = TransferView.Send },
+   281→                onReceive = { currentView = TransferView.Receive },
+   282→            )
+   283→            TransferView.Send -> SendView(context = context)
+   284→            TransferView.Receive -> ReceiveView(context = context)
+   285→        }
+   286→    }
+   287→}
+   288→
+   289→sealed class TransferView {
+   290→    object Main : TransferView()
+   291→    object Send : TransferView()
+   292→    object Receive : TransferView()
+   293→}
+   294→
+   295→@Composable
+   296→fun MainTransferView(onSend: () -> Unit, onReceive: () -> Unit) {
+   297→    Column(
+   298→        modifier = Modifier
+   299→            .fillMaxSize()
+   300→            .padding(24.dp),
+   301→        verticalArrangement = Arrangement.Center,
+   302→        horizontalAlignment = Alignment.CenterHorizontally,
+   303→    ) {
+   304→        Icon(NextIcons.Wifi, contentDescription = null, modifier = Modifier.size(80.dp), tint = MaterialTheme.colorScheme.primary)
+   305→        Spacer(modifier = Modifier.height(16.dp))
+   306→        Text("Local File Transfer", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+   307→        Spacer(modifier = Modifier.height(8.dp))
+   308→        Text(
+   309→            "Transfer files between devices on the same Wi-Fi network. No internet required.",
+   310→            style = MaterialTheme.typography.bodyMedium,
+   311→            color = MaterialTheme.colorScheme.onSurfaceVariant,
+   312→            textAlign = TextAlign.Center,
+   313→        )
+   314→        Spacer(modifier = Modifier.height(40.dp))
+   315→        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+   316→            TransferOptionCard(
+   317→                modifier = Modifier.weight(1f),
+   318→                icon = NextIcons.Upload,
+   319→                title = "Send",
+   320→                subtitle = "Share files from this device",
+   321→                onClick = onSend,
+   322→            )
+   323→            TransferOptionCard(
+   324→                modifier = Modifier.weight(1f),
+   325→                icon = NextIcons.ReceiveFile,
+   326→                title = "Receive",
+   327→                subtitle = "Get files from another device",
+   328→                onClick = onReceive,
+   329→            )
+   330→        }
+   331→        Spacer(modifier = Modifier.height(32.dp))
+   332→        Card(
+   333→            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+   334→            modifier = Modifier.fillMaxWidth(),
+   335→        ) {
+   336→            Column(modifier = Modifier.padding(16.dp)) {
+   337→                Text("How it works", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onTertiaryContainer)
+   338→                Spacer(modifier = Modifier.height(4.dp))
+   339→                Text("1. Receiver taps 'Receive' — a QR code appears.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
+   340→                Text("2. Sender taps 'Send', selects files, then scans the QR code.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
+   341→                Text("3. Files transfer instantly over Wi-Fi.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
+   342→            }
+   343→        }
+   344→    }
+   345→}
+   346→
+   347→@Composable
+   348→fun TransferOptionCard(modifier: Modifier = Modifier, icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+   349→    Card(
+   350→        modifier = modifier.clickable(onClick = onClick).height(140.dp),
+   351→        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+   352→        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+   353→    ) {
+   354→        Column(
+   355→            modifier = Modifier.fillMaxSize().padding(16.dp),
+   356→            verticalArrangement = Arrangement.Center,
+   357→            horizontalAlignment = Alignment.CenterHorizontally,
+   358→        ) {
+   359→            Icon(icon, contentDescription = null, modifier = Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
+   360→            Spacer(modifier = Modifier.height(8.dp))
+   361→            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+   362→            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+   363→        }
+   364→    }
+   365→}
+   366→
+   367→@OptIn(ExperimentalPermissionsApi::class)
+   368→@Composable
+   369→fun SendView(context: Context) {
+   370→    val scope = rememberCoroutineScope()
+   371→    var selectedTab by remember { mutableIntStateOf(0) }
+   372→    var selectedFiles by remember { mutableStateOf<List<SelectedMediaItem>>(emptyList()) }
+   373→    var targetUrl by remember { mutableStateOf("") }
+   374→    var transferStatus by remember { mutableStateOf("") }
+   375→    var isSending by remember { mutableStateOf(false) }
+   376→    var showQrScanner by remember { mutableStateOf(false) }
+   377→    var showPermDialog by remember { mutableStateOf(false) }
+   378→    var progressBytes by remember { mutableLongStateOf(0L) }
+   379→    var progressTotal by remember { mutableLongStateOf(0L) }
+   380→
+   381→    // Request Camera + Location/Nearby Devices simultaneously
+   382→    val requiredPermissions = buildList {
+   383→        add(Manifest.permission.CAMERA)
+   384→        add(Manifest.permission.ACCESS_FINE_LOCATION)
+   385→        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+   386→        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+   387→            add(Manifest.permission.BLUETOOTH_CONNECT)
+   388→            add(Manifest.permission.BLUETOOTH_SCAN)
+   389→        }
+   390→        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+   391→            add(Manifest.permission.NEARBY_WIFI_DEVICES)
+   392→        }
+   393→    }
+   394→    val permissionsState = rememberMultiplePermissionsState(permissions = requiredPermissions)
+   395→
+   396→    val videoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+   397→        val newItems = uris.mapNotNull { uri -> queryMediaItems(context, uri, "video") }
+   398→        selectedFiles = (selectedFiles + newItems).distinctBy { it.uri }
+   399→    }
+   400→    val musicPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+   401→        val newItems = uris.mapNotNull { uri -> queryMediaItems(context, uri, "audio") }
+   402→        selectedFiles = (selectedFiles + newItems).distinctBy { it.uri }
+   403→    }
+   404→
+   405→    if (showQrScanner) {
+   406→        QrScannerDialog(
+   407→            onResult = { scannedContent ->
+   408→                // Phase 4: Parse the scanned QR using the TrebleShot-compatible
+   409→                // format (hs;pin;ssid;bssid;password;end or wf;pin;ssid;bssid;ip;end).
+   410→                // If the scan is a plain URL (legacy VaultHttpServer format),
+   411→                // fall back to using it as the target URL directly.
+   412→                val parsed = dev.anilbeesetti.nextplayer.ui.share.QrShareFormat.parse(scannedContent)
+   413→                if (parsed != null) {
+   414→                    when (parsed) {
+   415→                        is dev.anilbeesetti.nextplayer.ui.share.QrShareFormat.ParsedQr.Wifi -> {
+   416→                            // Same LAN — connect directly to the embedded IP
+   417→                            targetUrl = "http://${parsed.hostIp}:8080"
+   418→                        }
+   419→                        is dev.anilbeesetti.nextplayer.ui.share.QrShareFormat.ParsedQr.Hotspot -> {
+   420→                            // Different network — user must manually join the hotspot SSID,
+   421→                            // then re-scan. For now, prompt them to open Wi-Fi settings.
+   422→                            android.widget.Toast.makeText(
+   423→                                context,
+   424→                                "Join Wi-Fi \"${parsed.ssid}\" then scan again",
+   425→                                android.widget.Toast.LENGTH_LONG,
+   426→                            ).show()
+   427→                            val intent = android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
+   428→                            intent.flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+   429→                            context.startActivity(intent)
+   430→                        }
+   431→                    }
+   432→                } else {
+   433→                    // Plain URL fallback (legacy format) — keep old behaviour
+   434→                    targetUrl = scannedContent
+   435→                }
+   436→                showQrScanner = false
+   437→            },
+   438→            onDismiss = { showQrScanner = false },
+   439→        )
+   440→    }
+   441→
+   442→    if (showPermDialog) {
+   443→        AlertDialog(
+   444→            onDismissRequest = { showPermDialog = false },
+   445→            title = { Text("Permissions Required") },
+   446→            text = {
+   447→                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+   448→                    Text("To send files, allow the following:")
+   449→                    Text("• Camera (scan QR code)", style = MaterialTheme.typography.bodySmall)
+   450→                    Text("• Location (for local network detection)", style = MaterialTheme.typography.bodySmall)
+   451→                    Text("• Bluetooth & Nearby Wi-Fi (device discovery)", style = MaterialTheme.typography.bodySmall)
+   452→                }
+   453→            },
+   454→            confirmButton = {
+   455→                TextButton(onClick = { showPermDialog = false; permissionsState.launchMultiplePermissionRequest() }) {
+   456→                    Text("Grant Permissions")
+   457→                }
+   458→            },
+   459→            dismissButton = { TextButton(onClick = { showPermDialog = false }) { Text("Cancel") } },
+   460→        )
+   461→    }
+   462→
+   463→    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+   464→        TabRow(selectedTabIndex = selectedTab) {
+   465→            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Videos") })
+   466→            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Music") })
+   467→        }
+   468→
+   469→        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+   470→            OutlinedButton(
+   471→                onClick = {
+   472→                    if (selectedTab == 0) videoPickerLauncher.launch("video/*")
+   473→                    else musicPickerLauncher.launch("audio/*")
+   474→                },
+   475→                modifier = Modifier.weight(1f),
+   476→            ) {
+   477→                Icon(painter = androidx.compose.ui.res.painterResource(dev.anilbeesetti.nextplayer.core.ui.R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(18.dp))
+   478→                Spacer(modifier = Modifier.width(4.dp))
+   479→                Text("Add Files")
+   480→            }
+   481→            if (selectedFiles.isNotEmpty()) {
+   482→                TextButton(onClick = { selectedFiles = emptyList() }) { Text("Clear All") }
+   483→            }
+   484→        }
+   485→
+   486→        val displayFiles = if (selectedTab == 0) selectedFiles.filter { it.type == "video" } else selectedFiles.filter { it.type == "audio" }
+   487→
+   488→        if (displayFiles.isEmpty()) {
+   489→            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+   490→                Text("No files selected. Tap 'Add Files' to choose.", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+   491→            }
+   492→        } else {
+   493→            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+   494→                items(displayFiles, key = { it.uri }) { item ->
+   495→                    Row(
+   496→                        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(8.dp)).padding(12.dp),
+   497→                        verticalAlignment = Alignment.CenterVertically,
+   498→                    ) {
+   499→                        Icon(if (item.type == "video") NextIcons.Video else NextIcons.Audio, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+   500→                        Spacer(modifier = Modifier.width(8.dp))
+   501→                        Column(modifier = Modifier.weight(1f)) {
+   502→                            Text(item.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+   503→                            Text(formatFileSize(item.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+   504→                        }
+   505→                        IconButton(onClick = { selectedFiles = selectedFiles.filter { it.uri != item.uri } }) {
+   506→                            Icon(NextIcons.Close, contentDescription = "Remove", modifier = Modifier.size(18.dp))
+   507→                        }
+   508→                    }
+   509→                }
+   510→            }
+   511→        }
+   512→
+   513→        if (transferStatus.isNotEmpty()) {
+   514→            Card(
+   515→                colors = CardDefaults.cardColors(
+   516→                    containerColor = if (transferStatus.startsWith("Error")) MaterialTheme.colorScheme.errorContainer
+   517→                    else MaterialTheme.colorScheme.secondaryContainer,
+   518→                ),
+   519→                modifier = Modifier.fillMaxWidth(),
+   520→            ) {
+   521→                Column(modifier = Modifier.padding(12.dp)) {
+   522→                    Text(transferStatus, style = MaterialTheme.typography.bodyMedium)
+   523→                    if (isSending && progressTotal > 0L) {
+   524→                        Spacer(modifier = Modifier.height(4.dp))
+   525→                        val progress = (progressBytes.toFloat() / progressTotal.toFloat()).coerceIn(0f, 1f)
+   526→                        LinearProgressIndicator(
+   527→                            progress = { progress },
+   528→                            modifier = Modifier.fillMaxWidth(),
+   529→                        )
+   530→                        Spacer(modifier = Modifier.height(2.dp))
+   531→                        Text(
+   532→                            "${formatFileSize(progressBytes)} / ${formatFileSize(progressTotal)}",
+   533→                            style = MaterialTheme.typography.bodySmall,
+   534→                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+   535→                        )
+   536→                    }
+   537→                }
+   538→            }
+   539→        }
+   540→
+   541→        OutlinedTextField(
+   542→            value = targetUrl,
+   543→            onValueChange = { targetUrl = it },
+   544→            label = { Text("Receiver URL (scan QR or enter manually)") },
+   545→            modifier = Modifier.fillMaxWidth(),
+   546→            singleLine = true,
+   547→            trailingIcon = {
+   548→                IconButton(onClick = {
+   549→                    if (permissionsState.allPermissionsGranted) {
+   550→                        showQrScanner = true
+   551→                    } else {
+   552→                        showPermDialog = true
+   553→                    }
+   554→                }) {
+   555→                    Icon(NextIcons.QrCodeScanner, contentDescription = "Scan QR")
+   556→                }
+   557→            },
+   558→        )
+   559→
+   560→        Button(
+   561→            onClick = {
+   562→                if (selectedFiles.isEmpty()) { transferStatus = "Please select files first."; return@Button }
+   563→                if (!permissionsState.allPermissionsGranted) { showPermDialog = true; return@Button }
+   564→                if (targetUrl.isBlank()) { transferStatus = "Please enter or scan the receiver's URL."; return@Button }
+   565→                isSending = true
+   566→                val totalSize = selectedFiles.sumOf { it.size }
+   567→                progressTotal = totalSize
+   568→                progressBytes = 0L
+   569→                transferStatus = "Sending ${selectedFiles.size} file(s)..."
+   570→                scope.launch(Dispatchers.IO) {
+   571→                    var sent = 0; var failed = 0
+   572→                    val parsedUrl = Uri.parse(targetUrl)
+   573→                    val token = parsedUrl.getQueryParameter("token") ?: ""
+   574→                    val baseUrl = targetUrl.substringBefore("?")
+   575→                    selectedFiles.forEach { item ->
+   576→                        runCatching {
+   577→                            val conn = URL("$baseUrl/upload").openConnection() as java.net.HttpURLConnection
+   578→                            conn.requestMethod = "POST"
+   579→                            conn.doOutput = true
+   580→                            conn.setRequestProperty("X-Filename", item.name)
+   581→                            conn.setRequestProperty("X-Auth-Token", token)
+   582→                            conn.setRequestProperty("Content-Type", "application/octet-stream")
+   583→                            conn.connectTimeout = 10000; conn.readTimeout = 60000
+   584→                            context.contentResolver.openInputStream(item.uri)?.use { input ->
+   585→                                conn.outputStream.use { out ->
+   586→                                    val buffer = ByteArray(8192)
+   587→                                    var bytesRead: Int
+   588→                                    while (input.read(buffer).also { bytesRead = it } != -1) {
+   589→                                        out.write(buffer, 0, bytesRead)
+   590→                                        progressBytes += bytesRead
+   591→                                    }
+   592→                                }
+   593→                            }
+   594→                            val code = conn.responseCode
+   595→                            conn.disconnect()
+   596→                            if (code == 200) sent++ else failed++
+   597→                        }.onFailure { failed++ }
+   598→                    }
+   599→                    withContext(Dispatchers.Main) {
+   600→                        isSending = false
+   601→                        progressBytes = progressTotal
+   602→                        transferStatus = if (failed == 0) "✓ Successfully sent $sent file(s)!"
+   603→                        else "Sent: $sent, Failed: $failed"
+   604→                    }
+   605→                }
+   606→            },
+   607→            modifier = Modifier.fillMaxWidth(),
+   608→            enabled = !isSending && selectedFiles.isNotEmpty(),
+   609→        ) {
+   610→            if (isSending) { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(modifier = Modifier.width(8.dp)) }
+   611→            Text(if (isSending) "Sending..." else "Send ${selectedFiles.size} File(s)")
+   612→        }
+   613→    }
+   614→}
+   615→
+   616→@OptIn(ExperimentalPermissionsApi::class)
+   617→@Composable
+   618→fun ReceiveView(context: Context) {
+   619→    val scope = rememberCoroutineScope()
+   620→    var serverState by remember { mutableStateOf<ReceiveServerState>(ReceiveServerState.Idle) }
+   621→    var receivedFiles by remember { mutableStateOf<List<String>>(emptyList()) }
+   622→    var server by remember { mutableStateOf<VaultHttpServer?>(null) }
+   623→    var showPermDialog by remember { mutableStateOf(false) }
+   624→
+   625→    // Request Camera + Location/Nearby Devices simultaneously
+   626→    // Camera is needed in case the receiver also wants to scan QR codes
+   627→    val requiredPermissions = buildList {
+   628→        add(Manifest.permission.CAMERA)
+   629→        add(Manifest.permission.ACCESS_FINE_LOCATION)
+   630→        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+   631→        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+   632→            add(Manifest.permission.BLUETOOTH_CONNECT)
+   633→            add(Manifest.permission.BLUETOOTH_SCAN)
+   634→        }
+   635→        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+   636→            add(Manifest.permission.NEARBY_WIFI_DEVICES)
+   637→        }
+   638→    }
+   639→    val permissionsState = rememberMultiplePermissionsState(permissions = requiredPermissions)
+   640→
+   641→    DisposableEffect(Unit) {
+   642→        onDispose { server?.stop() }
+   643→    }
+   644→
+   645→    if (showPermDialog) {
+   646→        AlertDialog(
+   647→            onDismissRequest = { showPermDialog = false },
+   648→            title = { Text("Permissions Required") },
+   649→            text = {
+   650→                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+   651→                    Text("To receive files, allow the following:")
+   652→                    Text("• Location (for local network detection)", style = MaterialTheme.typography.bodySmall)
+   653→                    Text("• Bluetooth & Nearby Wi-Fi (device discovery)", style = MaterialTheme.typography.bodySmall)
+   654→                }
+   655→            },
+   656→            confirmButton = {
+   657→                TextButton(onClick = { showPermDialog = false; permissionsState.launchMultiplePermissionRequest() }) {
+   658→                    Text("Grant Permissions")
+   659→                }
+   660→            },
+   661→            dismissButton = { TextButton(onClick = { showPermDialog = false }) { Text("Cancel") } },
+   662→        )
+   663→    }
+   664→
+   665→    Column(
+   666→        modifier = Modifier.fillMaxSize().padding(24.dp),
+   667→        horizontalAlignment = Alignment.CenterHorizontally,
+   668→        verticalArrangement = Arrangement.spacedBy(16.dp),
+   669→    ) {
+   670→        when (val state = serverState) {
+   671→            is ReceiveServerState.Idle -> {
+   672→                Spacer(modifier = Modifier.height(40.dp))
+   673→                Icon(NextIcons.ReceiveFile, contentDescription = null, modifier = Modifier.size(80.dp), tint = MaterialTheme.colorScheme.primary)
+   674→                Text("Ready to Receive", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+   675→                Text(
+   676→                    "Tap 'Start Receiving' to generate a QR code. The sender will scan it to connect.",
+   677→                    style = MaterialTheme.typography.bodyMedium,
+   678→                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+   679→                    textAlign = TextAlign.Center,
+   680→                )
+   681→                Spacer(modifier = Modifier.height(24.dp))
+   682→                Button(
+   683→                    onClick = {
+   684→                        if (!permissionsState.allPermissionsGranted) { showPermDialog = true; return@Button }
+   685→                        scope.launch(Dispatchers.IO) {
+   686→                            try {
+   687→                                val port = (10000..65000).random()
+   688→                                val newServer = VaultHttpServer(context, port)
+   689→                                newServer.start()
+   690→                                val ip = getWifiIpAddress(context) ?: "0.0.0.0"
+   691→                                val url = "http://$ip:$port?token=${newServer.authToken}"
+   692→                                val qr = generateQrCodeBitmap(url)
+   693→                                withContext(Dispatchers.Main) {
+   694→                                    server = newServer
+   695→                                    serverState = ReceiveServerState.Running(url, qr, port)
+   696→                                }
+   697→                            } catch (e: Exception) {
+   698→                                withContext(Dispatchers.Main) {
+   699→                                    serverState = ReceiveServerState.Error("Failed to start: ${e.message}")
+   700→                                }
+   701→                            }
+   702→                        }
+   703→                    },
+   704→                    modifier = Modifier.fillMaxWidth(),
+   705→                ) { Text("Start Receiving") }
+   706→            }
+   707→            is ReceiveServerState.Running -> {
+   708→                Text("Scan this QR code to send files here", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+   709→                state.qrBitmap?.let { bm ->
+   710→                    Surface(
+   711→                        shape = RoundedCornerShape(12.dp),
+   712→                        tonalElevation = 4.dp,
+   713→                        modifier = Modifier.size(256.dp),
+   714→                    ) {
+   715→                        Image(bitmap = bm.asImageBitmap(), contentDescription = "QR Code", modifier = Modifier.fillMaxSize().padding(8.dp))
+   716→                    }
+   717→                }
+   718→                Card(
+   719→                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+   720→                    modifier = Modifier.fillMaxWidth(),
+   721→                ) {
+   722→                    Column(modifier = Modifier.padding(12.dp)) {
+   723→                        Text("Server URL:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+   724→                        Text(state.serverUrl, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondaryContainer)
+   725→                        Text("Port: ${state.port}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+   726→                    }
+   727→                }
+   728→                var liveFileNames by remember { mutableStateOf<List<String>>(emptyList()) }
+   729→                val activeServer = server
+   730→                LaunchedEffect(activeServer) {
+   731→                    if (activeServer == null) return@LaunchedEffect
+   732→                    while (activeServer.isAlive) {
+   733→                        liveFileNames = activeServer.receivedFiles.map { it.name }
+   734→                        kotlinx.coroutines.delay(500)
+   735→                    }
+   736→                    liveFileNames = activeServer.receivedFiles.map { it.name }
+   737→                }
+   738→                if (liveFileNames.isNotEmpty()) {
+   739→                    Text("Received ${liveFileNames.size} file(s):", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+   740→                    LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+   741→                        items(liveFileNames) { name ->
+   742→                            Text("• $name", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 2.dp))
+   743→                        }
+   744→                    }
+   745→                } else {
+   746→                    Spacer(modifier = Modifier.weight(1f))
+   747→                }
+   748→                OutlinedButton(
+   749→                    onClick = {
+   750→                        server?.stop()
+   751→                        server = null
+   752→                        serverState = ReceiveServerState.Idle
+   753→                    },
+   754→                    modifier = Modifier.fillMaxWidth(),
+   755→                ) { Text("Stop Server") }
+   756→            }
+   757→            is ReceiveServerState.Error -> {
+   758→                Text(state.message, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+   759→                Button(onClick = { serverState = ReceiveServerState.Idle }) { Text("Try Again") }
+   760→            }
+   761→        }
+   762→    }
+   763→}
+   764→
+   765→sealed class ReceiveServerState {
+   766→    object Idle : ReceiveServerState()
+   767→    data class Running(val serverUrl: String, val qrBitmap: Bitmap?, val port: Int) : ReceiveServerState()
+   768→    data class Error(val message: String) : ReceiveServerState()
+   769→}
+   770→

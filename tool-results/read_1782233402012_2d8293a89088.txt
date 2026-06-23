@@ -1,0 +1,834 @@
+     1→     1→package dev.anilbeesetti.nextplayer.feature.videopicker.screens.mediapicker
+     2→     2→
+     3→     3→import android.net.Uri
+     4→     4→import androidx.activity.compose.BackHandler
+     5→     5→import androidx.activity.compose.rememberLauncherForActivityResult
+     6→     6→import androidx.activity.result.contract.ActivityResultContracts
+     7→     7→import androidx.compose.animation.AnimatedVisibility
+     8→     8→import androidx.compose.animation.slideInVertically
+     9→     9→import androidx.compose.animation.slideOutVertically
+    10→    10→import androidx.compose.foundation.background
+    11→    11→import androidx.compose.foundation.clickable
+    12→    12→import androidx.compose.foundation.horizontalScroll
+    13→    13→import androidx.compose.foundation.layout.Arrangement
+    14→    14→import androidx.compose.foundation.layout.Column
+    15→    15→import androidx.compose.foundation.layout.Row
+    16→    16→import androidx.compose.foundation.layout.Spacer
+    17→    17→import androidx.compose.foundation.layout.WindowInsets
+    18→    18→import androidx.compose.foundation.layout.asPaddingValues
+    19→    19→import androidx.compose.foundation.layout.calculateStartPadding
+    20→    20→import androidx.compose.foundation.layout.defaultMinSize
+    21→    21→import androidx.compose.foundation.layout.displayCutout
+    22→    22→import androidx.compose.foundation.layout.fillMaxSize
+    23→    23→import androidx.compose.foundation.layout.fillMaxWidth
+    24→    24→import androidx.compose.foundation.layout.height
+    25→    25→import androidx.compose.foundation.layout.navigationBarsPadding
+    26→    26→import androidx.compose.foundation.layout.padding
+    27→    27→import androidx.compose.foundation.layout.size
+    28→    28→import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+    29→    29→import androidx.compose.foundation.rememberScrollState
+    30→    30→import androidx.compose.foundation.shape.CircleShape
+    31→    31→import androidx.compose.foundation.shape.RoundedCornerShape
+    32→    32→import androidx.compose.foundation.shape.ZeroCornerSize
+    33→    33→import androidx.compose.material3.ExperimentalMaterial3Api
+    34→    34→import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+    35→    35→import androidx.compose.material3.FilledTonalIconButton
+    36→    36→import androidx.compose.material3.FloatingActionButtonMenu
+    37→    37→import androidx.compose.material3.FloatingActionButtonMenuItem
+    38→    38→import androidx.compose.material3.Icon
+    39→    39→import androidx.compose.material3.IconButton
+    40→    40→import androidx.compose.material3.MaterialTheme
+    41→    41→import androidx.compose.material3.OutlinedTextField
+    42→    42→import androidx.compose.material3.Scaffold
+    43→    43→import androidx.compose.material3.Surface
+    44→    44→import androidx.compose.material3.Text
+    45→    45→import androidx.compose.material3.TextButton
+    46→    46→import androidx.compose.material3.ToggleFloatingActionButton
+    47→    47→import androidx.compose.material3.ToggleFloatingActionButtonDefaults.animateIcon
+    48→    48→import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+    49→    49→import androidx.compose.runtime.Composable
+    50→    50→import androidx.compose.runtime.LaunchedEffect
+    51→    51→import androidx.compose.runtime.derivedStateOf
+    52→    52→import androidx.compose.runtime.getValue
+    53→    53→import androidx.compose.runtime.mutableStateOf
+    54→    54→import androidx.compose.runtime.remember
+    55→    55→import androidx.compose.runtime.saveable.rememberSaveable
+    56→    56→import androidx.compose.runtime.setValue
+    57→    57→import androidx.compose.ui.Alignment
+    58→    58→import androidx.compose.ui.Modifier
+    59→    59→import androidx.compose.ui.draw.clip
+    60→    60→import androidx.compose.ui.graphics.vector.ImageVector
+    61→    61→import androidx.compose.ui.platform.LocalLayoutDirection
+    62→    62→import androidx.compose.ui.res.painterResource
+    63→    63→import androidx.compose.ui.res.stringResource
+    64→    64→import androidx.compose.ui.text.font.FontWeight
+    65→    65→import androidx.compose.ui.text.style.TextAlign
+    66→    66→import androidx.compose.ui.tooling.preview.Preview
+    67→    67→import androidx.compose.ui.tooling.preview.PreviewLightDark
+    68→    68→import androidx.compose.ui.tooling.preview.PreviewParameter
+    69→    69→import androidx.compose.ui.tooling.preview.PreviewScreenSizes
+    70→    70→import androidx.compose.ui.unit.dp
+    71→    71→import androidx.core.net.toUri
+    72→    72→import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+    73→    73→import androidx.lifecycle.compose.collectAsStateWithLifecycle
+    74→    74→import com.google.accompanist.permissions.ExperimentalPermissionsApi
+    75→    75→import com.google.accompanist.permissions.isGranted
+    76→    76→import com.google.accompanist.permissions.rememberPermissionState
+    77→    77→import com.google.accompanist.permissions.shouldShowRationale
+    78→    78→import dev.anilbeesetti.nextplayer.core.common.storagePermission
+    79→    79→import dev.anilbeesetti.nextplayer.core.media.services.MediaService
+    80→    80→import dev.anilbeesetti.nextplayer.core.model.ApplicationPreferences
+    81→    81→import dev.anilbeesetti.nextplayer.core.model.Folder
+    82→    82→import dev.anilbeesetti.nextplayer.core.model.MediaLayoutMode
+    83→    83→import dev.anilbeesetti.nextplayer.core.model.MediaViewMode
+    84→    84→import dev.anilbeesetti.nextplayer.core.model.Video
+    85→    85→import dev.anilbeesetti.nextplayer.core.ui.R
+    86→    86→import dev.anilbeesetti.nextplayer.core.ui.base.DataState
+    87→    87→import dev.anilbeesetti.nextplayer.core.ui.components.CancelButton
+    88→    88→import dev.anilbeesetti.nextplayer.core.ui.components.DoneButton
+    89→    89→import dev.anilbeesetti.nextplayer.core.ui.components.NextDialog
+    90→    90→import dev.anilbeesetti.nextplayer.core.ui.components.NextTopAppBar
+    91→    91→import dev.anilbeesetti.nextplayer.core.ui.composables.PermissionMissingView
+    92→    92→import dev.anilbeesetti.nextplayer.core.ui.designsystem.NextIcons
+    93→    93→import dev.anilbeesetti.nextplayer.core.ui.extensions.copy
+    94→    94→import dev.anilbeesetti.nextplayer.core.ui.preview.DayNightPreview
+    95→    95→import dev.anilbeesetti.nextplayer.core.ui.preview.VideoPickerPreviewParameterProvider
+    96→    96→import dev.anilbeesetti.nextplayer.core.ui.theme.NextPlayerTheme
+    97→    97→import dev.anilbeesetti.nextplayer.feature.videopicker.composables.CenterCircularProgressBar
+    98→    98→import dev.anilbeesetti.nextplayer.feature.videopicker.composables.MediaView
+    99→    99→import dev.anilbeesetti.nextplayer.feature.videopicker.composables.NoVideosFound
+   100→   100→import dev.anilbeesetti.nextplayer.feature.videopicker.composables.QuickSettingsDialog
+   101→   101→import dev.anilbeesetti.nextplayer.feature.videopicker.composables.RenameDialog
+   102→   102→import dev.anilbeesetti.nextplayer.feature.videopicker.composables.TextIconToggleButton
+   103→   103→import dev.anilbeesetti.nextplayer.feature.videopicker.composables.VideoInfoDialog
+   104→   104→import dev.anilbeesetti.nextplayer.feature.videopicker.state.SelectedFolder
+   105→   105→import dev.anilbeesetti.nextplayer.feature.videopicker.state.SelectedVideo
+   106→   106→import dev.anilbeesetti.nextplayer.feature.videopicker.state.rememberSelectionManager
+   107→   107→
+   108→   108→@Composable
+   109→   109→fun MediaPickerRoute(
+   110→   110→    viewModel: MediaPickerViewModel = hiltViewModel(),
+   111→   111→    onPlayVideo: (uri: Uri) -> Unit,
+   112→   112→    onPlayVideos: (uris: List<Uri>) -> Unit,
+   113→   113→    onFolderClick: (folderPath: String) -> Unit,
+   114→   114→    onSettingsClick: () -> Unit,
+   115→   115→    onNavigateUp: () -> Unit,
+   116→   116→    onMoveToPrivacyFolder: ((List<Uri>) -> Unit)? = null,
+   117→   117→) {
+   118→   118→    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+   119→   119→
+   120→   120→    MediaPickerScreen(
+   121→   121→        uiState = uiState,
+   122→   122→        onPlayVideo = onPlayVideo,
+   123→   123→        onPlayVideos = onPlayVideos,
+   124→   124→        onNavigateUp = onNavigateUp,
+   125→   125→        onFolderClick = onFolderClick,
+   126→   126→        onSettingsClick = onSettingsClick,
+   127→   127→        onEvent = viewModel::onEvent,
+   128→   128→        onMoveToPrivacyFolder = onMoveToPrivacyFolder,
+   129→   129→    )
+   130→   130→}
+   131→   131→
+   132→   132→@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalPermissionsApi::class)
+   133→   133→@Composable
+   134→   134→internal fun MediaPickerScreen(
+   135→   135→    uiState: MediaPickerUiState,
+   136→   136→    onNavigateUp: () -> Unit = {},
+   137→   137→    onPlayVideo: (Uri) -> Unit = {},
+   138→   138→    onPlayVideos: (List<Uri>) -> Unit = {},
+   139→   139→    onFolderClick: (String) -> Unit = {},
+   140→   140→    onSettingsClick: () -> Unit = {},
+   141→   141→    onEvent: (MediaPickerUiEvent) -> Unit = {},
+   142→   142→    onMoveToPrivacyFolder: ((List<Uri>) -> Unit)? = null,
+   143→   143→) {
+   144→   144→    val selectionManager = rememberSelectionManager()
+   145→   145→    val permissionState = rememberPermissionState(permission = storagePermission)
+   146→   146→    val lazyGridState = rememberLazyGridState()
+   147→   147→    val selectVideoFileLauncher = rememberLauncherForActivityResult(
+   148→   148→        contract = ActivityResultContracts.GetContent(),
+   149→   149→        onResult = { it?.let { onPlayVideo(it) } },
+   150→   150→    )
+   151→   151→
+   152→   152→    var showFavoritesOnly by rememberSaveable { mutableStateOf(false) }
+   153→   153→    var isFabExpanded by rememberSaveable { mutableStateOf(false) }
+   154→   154→    var showQuickSettingsDialog by rememberSaveable { mutableStateOf(false) }
+   155→   155→    var showUrlDialog by rememberSaveable { mutableStateOf(false) }
+   156→   156→
+   157→   157→    var showRenameActionFor: Video? by rememberSaveable { mutableStateOf(null) }
+   158→   158→    var showInfoActionFor: Video? by rememberSaveable { mutableStateOf(null) }
+   159→   159→    var showDeleteVideosConfirmation by rememberSaveable { mutableStateOf(false) }
+   160→   160→
+   161→   161→    var searchQuery by rememberSaveable { mutableStateOf("") }
+   162→   162→    var isSearchActive by rememberSaveable { mutableStateOf(false) }
+   163→   163→
+   164→   164→    val selectedItemsSize = selectionManager.selectedFolders.size + selectionManager.selectedVideos.size
+   165→   165→    val totalItemsSize = (uiState.mediaDataState as? DataState.Success)?.value?.run { folderList.size + mediaList.size } ?: 0
+   166→   166→
+   167→   167→    Scaffold(
+   168→   168→        topBar = {
+   169→   169→            Column {
+   170→   170→            NextTopAppBar(
+   171→   171→                title = (uiState.folderName ?: stringResource(R.string.app_name)).takeIf { !selectionManager.isInSelectionMode } ?: "",
+   172→   172→                fontWeight = FontWeight.Bold.takeIf { uiState.folderName == null },
+   173→   173→                navigationIcon = {
+   174→   174→                    if (selectionManager.isInSelectionMode) {
+   175→   175→                        Row(
+   176→   176→                            modifier = Modifier
+   177→   177→                                .clip(CircleShape)
+   178→   178→                                .background(MaterialTheme.colorScheme.secondaryContainer)
+   179→   179→                                .clickable { selectionManager.clearSelection() }
+   180→   180→                                .padding(8.dp)
+   181→   181→                                .padding(end = 8.dp),
+   182→   182→                            verticalAlignment = Alignment.CenterVertically,
+   183→   183→                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+   184→   184→                        ) {
+   185→   185→                            Icon(
+   186→   186→                                imageVector = NextIcons.Close,
+   187→   187→                                contentDescription = stringResource(id = R.string.navigate_up),
+   188→   188→                            )
+   189→   189→                            Text(
+   190→   190→                                text = stringResource(R.string.m_n_selected, selectedItemsSize, totalItemsSize),
+   191→   191→                                style = MaterialTheme.typography.labelLarge,
+   192→   192→                            )
+   193→   193→                        }
+   194→   194→                    } else if (uiState.folderName != null) {
+   195→   195→                        FilledTonalIconButton(onClick = onNavigateUp) {
+   196→   196→                            Icon(
+   197→   197→                                imageVector = NextIcons.ArrowBack,
+   198→   198→                                contentDescription = stringResource(id = R.string.navigate_up),
+   199→   199→                            )
+   200→   200→                        }
+   201→   201→                    }
+   202→   202→                },
+   203→   203→                actions = {
+   204→   204→                    if (selectionManager.isInSelectionMode) {
+   205→   205→                        FilledTonalIconButton(
+   206→   206→                            onClick = {
+   207→   207→                                if (selectedItemsSize != totalItemsSize) {
+   208→   208→                                    (uiState.mediaDataState as? DataState.Success)?.value?.let { folder ->
+   209→   209→                                        folder.folderList.forEach { selectionManager.selectFolder(it) }
+   210→   210→                                        folder.mediaList.forEach { selectionManager.selectVideo(it) }
+   211→   211→                                    }
+   212→   212→                                } else {
+   213→   213→                                    selectionManager.clearSelection()
+   214→   214→                                }
+   215→   215→                            },
+   216→   216→                        ) {
+   217→   217→                            Icon(
+   218→   218→                                imageVector = if (selectedItemsSize != totalItemsSize) {
+   219→   219→                                    NextIcons.SelectAll
+   220→   220→                                } else {
+   221→   221→                                    NextIcons.DeselectAll
+   222→   222→                                },
+   223→   223→                                contentDescription = if (selectedItemsSize != totalItemsSize) {
+   224→   224→                                    stringResource(R.string.select_all)
+   225→   225→                                } else {
+   226→   226→                                    stringResource(R.string.deselect_all)
+   227→   227→                                },
+   228→   228→                            )
+   229→   229→                        }
+   230→   230→                    } else {
+   231→   231→                        IconButton(onClick = {
+   232→   232→                            isSearchActive = !isSearchActive
+   233→   233→                            if (!isSearchActive) searchQuery = ""
+   234→   234→                        }) {
+   235→   235→                            Icon(
+   236→   236→                                imageVector = if (isSearchActive) NextIcons.Close else NextIcons.Search,
+   237→   237→                                contentDescription = if (isSearchActive) "Close Search" else "Search",
+   238→   238→                            )
+   239→   239→                        }
+   240→   240→                        IconButton(onClick = { showFavoritesOnly = !showFavoritesOnly }) {
+   241→   241→                            Icon(
+   242→   242→                                painter = androidx.compose.ui.res.painterResource(R.drawable.ic_favorite),
+   243→   243→                                contentDescription = if (showFavoritesOnly) "Show All Videos" else "Show Favourite Videos",
+   244→   244→                                tint = if (showFavoritesOnly) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+   245→   245→                            )
+   246→   246→                        }
+   247→   247→                        IconButton(onClick = { showQuickSettingsDialog = true }) {
+   248→   248→                            Icon(
+   249→   249→                                imageVector = NextIcons.DashBoard,
+   250→   250→                                contentDescription = stringResource(id = R.string.menu),
+   251→   251→                            )
+   252→   252→                        }
+   253→   253→                        IconButton(onClick = onSettingsClick) {
+   254→   254→                            Icon(
+   255→   255→                                imageVector = NextIcons.Settings,
+   256→   256→                                contentDescription = stringResource(id = R.string.settings),
+   257→   257→                            )
+   258→   258→                        }
+   259→   259→                    }
+   260→   260→                },
+   261→   261→            )
+   262→   262→            AnimatedVisibility(visible = isSearchActive) {
+   263→   263→                OutlinedTextField(
+   264→   264→                    value = searchQuery,
+   265→   265→                    onValueChange = { searchQuery = it },
+   266→   266→                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+   267→   267→                    placeholder = { Text("Search videos, folders...") },
+   268→   268→                    singleLine = true,
+   269→   269→                    leadingIcon = {
+   270→   270→                        Icon(imageVector = NextIcons.Search, contentDescription = null)
+   271→   271→                    },
+   272→   272→                    trailingIcon = {
+   273→   273→                        if (searchQuery.isNotEmpty()) {
+   274→   274→                            IconButton(onClick = { searchQuery = "" }) {
+   275→   275→                                Icon(imageVector = NextIcons.Close, contentDescription = "Clear")
+   276→   276→                            }
+   277→   277→                        }
+   278→   278→                    },
+   279→   279→                    shape = RoundedCornerShape(24.dp),
+   280→   280→                )
+   281→   281→            }
+   282→   282→            } // end Column
+   283→   283→        },
+   284→   284→        bottomBar = {
+   285→   285→            SelectionActionsSheet(
+   286→   286→                show = selectionManager.isInSelectionMode,
+   287→   287→                showRenameAction = selectionManager.isSingleVideoSelected,
+   288→   288→                showInfoAction = selectionManager.isSingleVideoSelected,
+   289→   289→                selectedFavoriteState = selectionManager.allSelectedVideos.isNotEmpty() &&
+   290→   290→                    selectionManager.allSelectedVideos.all { it.uriString in uiState.favoriteUris },
+   291→   291→                onFavoriteAction = {
+   292→   292→                    val selected = selectionManager.allSelectedVideos.map { it.uriString }
+   293→   293→                    val allFav = selected.all { it in uiState.favoriteUris }
+   294→   294→                    onEvent(MediaPickerUiEvent.ToggleFavoriteVideos(selected, !allFav))
+   295→   295→                    selectionManager.clearSelection()
+   296→   296→                },
+   297→   297→                onPlayAction = {
+   298→   298→                    val videoUris = selectionManager.allSelectedVideos.map { it.uriString.toUri() }
+   299→   299→                    onPlayVideos(videoUris)
+   300→   300→                    selectionManager.clearSelection()
+   301→   301→                },
+   302→   302→                onRenameAction = {
+   303→   303→                    val selectedVideo = selectionManager.selectedVideos.firstOrNull() ?: return@SelectionActionsSheet
+   304→   304→                    val video = (uiState.mediaDataState as? DataState.Success)?.value?.mediaList
+   305→   305→                        ?.find { it.uriString == selectedVideo.uriString } ?: return@SelectionActionsSheet
+   306→   306→                    showRenameActionFor = video
+   307→   307→                },
+   308→   308→                onInfoAction = {
+   309→   309→                    val selectedVideo = selectionManager.selectedVideos.firstOrNull() ?: return@SelectionActionsSheet
+   310→   310→                    val video = (uiState.mediaDataState as? DataState.Success)?.value?.mediaList
+   311→   311→                        ?.find { it.uriString == selectedVideo.uriString } ?: return@SelectionActionsSheet
+   312→   312→                    showInfoActionFor = video
+   313→   313→                    selectionManager.clearSelection()
+   314→   314→                },
+   315→   315→                onShareAction = {
+   316→   316→                    onEvent(MediaPickerUiEvent.ShareVideos(selectionManager.allSelectedVideos.map { it.uriString }))
+   317→   317→                },
+   318→   318→                onDeleteAction = {
+   319→   319→                    if (MediaService.willSystemAsksForDeleteConfirmation()) {
+   320→   320→                        onEvent(MediaPickerUiEvent.DeleteVideos(selectionManager.allSelectedVideos.map { it.uriString }))
+   321→   321→                        selectionManager.clearSelection()
+   322→   322→                    } else {
+   323→   323→                        showDeleteVideosConfirmation = true
+   324→   324→                    }
+   325→   325→                },
+   326→   326→                onMoveToPrivacyFolderAction = onMoveToPrivacyFolder?.let { callback ->
+   327→   327→                    {
+   328→   328→                        val uris = selectionManager.allSelectedVideos.map { it.uriString.toUri() }
+   329→   329→                        callback(uris)
+   330→   330→                        selectionManager.clearSelection()
+   331→   331→                    }
+   332→   332→                },
+   333→   333→            )
+   334→   334→        },
+   335→   335→        floatingActionButton = {
+   336→   336→            if (selectionManager.isInSelectionMode) return@Scaffold
+   337→   337→
+   338→   338→            FloatingActionButtonMenu(
+   339→   339→                expanded = isFabExpanded,
+   340→   340→                button = {
+   341→   341→                    ToggleFloatingActionButton(
+   342→   342→                        checked = isFabExpanded,
+   343→   343→                        onCheckedChange = { isFabExpanded = !isFabExpanded },
+   344→   344→                    ) {
+   345→   345→                        val icon by remember {
+   346→   346→                            derivedStateOf {
+   347→   347→                                if (checkedProgress > 0.5f) NextIcons.Close else NextIcons.Play
+   348→   348→                            }
+   349→   349→                        }
+   350→   350→                        Icon(
+   351→   351→                            imageVector = icon,
+   352→   352→                            contentDescription = null,
+   353→   353→                            modifier = Modifier.animateIcon(checkedProgress = { checkedProgress }),
+   354→   354→                        )
+   355→   355→                    }
+   356→   356→                },
+   357→   357→            ) {
+   358→   358→                FloatingActionButtonMenuItem(
+   359→   359→                    onClick = {
+   360→   360→                        isFabExpanded = false
+   361→   361→                        showUrlDialog = true
+   362→   362→                    },
+   363→   363→                    icon = {
+   364→   364→                        Icon(
+   365→   365→                            imageVector = NextIcons.Link,
+   366→   366→                            contentDescription = null,
+   367→   367→                        )
+   368→   368→                    },
+   369→   369→                    text = {
+   370→   370→                        Text(text = stringResource(id = R.string.open_network_stream))
+   371→   371→                    },
+   372→   372→                )
+   373→   373→                FloatingActionButtonMenuItem(
+   374→   374→                    onClick = {
+   375→   375→                        isFabExpanded = false
+   376→   376→                        selectVideoFileLauncher.launch("video/*")
+   377→   377→                    },
+   378→   378→                    icon = {
+   379→   379→                        Icon(
+   380→   380→                            imageVector = NextIcons.FileOpen,
+   381→   381→                            contentDescription = null,
+   382→   382→                        )
+   383→   383→                    },
+   384→   384→                    text = {
+   385→   385→                        Text(text = stringResource(id = R.string.open_local_video))
+   386→   386→                    },
+   387→   387→                )
+   388→   388→                FloatingActionButtonMenuItem(
+   389→   389→                    onClick = {
+   390→   390→                        isFabExpanded = false
+   391→   391→                        val folder = (uiState.mediaDataState as? DataState.Success)?.value ?: return@FloatingActionButtonMenuItem
+   392→   392→                        val videoToPlay = folder.recentlyPlayedVideo ?: folder.firstVideo ?: return@FloatingActionButtonMenuItem
+   393→   393→                        onPlayVideo(videoToPlay.uriString.toUri())
+   394→   394→                    },
+   395→   395→                    icon = {
+   396→   396→                        Icon(
+   397→   397→                            imageVector = NextIcons.History,
+   398→   398→                            contentDescription = null,
+   399→   399→                        )
+   400→   400→                    },
+   401→   401→                    text = {
+   402→   402→                        Text(text = stringResource(id = R.string.recently_played))
+   403→   403→                    },
+   404→   404→                )
+   405→   405→            }
+   406→   406→        },
+   407→   407→        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+   408→   408→    ) { scaffoldPadding ->
+   409→   409→        when (uiState.mediaDataState) {
+   410→   410→            is DataState.Error -> {
+   411→   411→            }
+   412→   412→
+   413→   413→            is DataState.Loading -> {
+   414→   414→                CenterCircularProgressBar(modifier = Modifier.padding(scaffoldPadding))
+   415→   415→            }
+   416→   416→
+   417→   417→            is DataState.Success -> {
+   418→   418→                PullToRefreshBox(
+   419→   419→                    modifier = Modifier
+   420→   420→                        .fillMaxSize()
+   421→   421→                        .padding(top = scaffoldPadding.calculateTopPadding())
+   422→   422→                        .padding(start = scaffoldPadding.calculateStartPadding(LocalLayoutDirection.current))
+   423→   423→                        .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+   424→   424→                        .background(MaterialTheme.colorScheme.background),
+   425→   425→                    isRefreshing = uiState.refreshing,
+   426→   426→                    onRefresh = { onEvent(MediaPickerUiEvent.Refresh) },
+   427→   427→                ) {
+   428→   428→                    val updatedScaffoldPadding = scaffoldPadding.copy(top = 0.dp, start = 0.dp)
+   429→   429→                    PermissionMissingView(
+   430→   430→                        isGranted = permissionState.status.isGranted,
+   431→   431→                        showRationale = permissionState.status.shouldShowRationale,
+   432→   432→                        permission = permissionState.permission,
+   433→   433→                        launchPermissionRequest = { permissionState.launchPermissionRequest() },
+   434→   434→                    ) {
+   435→   435→
+   436→   436→                        val rootFolder = uiState.mediaDataState.value
+   437→   437→                        if (rootFolder == null || rootFolder.folderList.isEmpty() && rootFolder.mediaList.isEmpty()) {
+   438→   438→                            NoVideosFound(contentPadding = updatedScaffoldPadding)
+   439→   439→                            return@PermissionMissingView
+   440→   440→                        }
+   441→   441→
+   442→   442→                        val searchFilteredFolder = if (searchQuery.isNotBlank()) {
+   443→   443→                            val q = searchQuery.trim()
+   444→   444→                            val filteredVideos = rootFolder.mediaList.filter {
+   445→   445→                                it.displayName.contains(q, ignoreCase = true) || it.nameWithExtension.contains(q, ignoreCase = true)
+   446→   446→                            }
+   447→   447→                            val filteredFolders = rootFolder.folderList.filter { it.name.contains(q, ignoreCase = true) }
+   448→   448→                            rootFolder.copy(mediaList = filteredVideos, folderList = filteredFolders)
+   449→   449→                        } else {
+   450→   450→                            rootFolder
+   451→   451→                        }
+   452→   452→                        val filteredRootFolder = if (showFavoritesOnly) {
+   453→   453→                            val favVideos = searchFilteredFolder.mediaList.filter { it.uriString in uiState.favoriteUris }
+   454→   454→                            if (favVideos.isEmpty()) {
+   455→   455→                                NoVideosFound(contentPadding = updatedScaffoldPadding)
+   456→   456→                                return@PermissionMissingView
+   457→   457→                            }
+   458→   458→                            searchFilteredFolder.copy(folderList = emptyList(), mediaList = favVideos)
+   459→   459→                        } else {
+   460→   460→                            searchFilteredFolder
+   461→   461→                        }
+   462→   462→
+   463→   463→                        MediaView(
+   464→   464→                            rootFolder = filteredRootFolder,
+   465→   465→                            preferences = uiState.preferences,
+   466→   466→                            onFolderClick = onFolderClick,
+   467→   467→                            onVideoClick = { onPlayVideo(it) },
+   468→   468→                            selectionManager = selectionManager,
+   469→   469→                            lazyGridState = lazyGridState,
+   470→   470→                            contentPadding = updatedScaffoldPadding,
+   471→   471→                            onVideoLoaded = { onEvent(MediaPickerUiEvent.AddToSync(it)) },
+   472→   472→                        )
+   473→   473→                    }
+   474→   474→                }
+   475→   475→            }
+   476→   476→        }
+   477→   477→    }
+   478→   478→
+   479→   479→    LaunchedEffect(lazyGridState.isScrollInProgress) {
+   480→   480→        if (isFabExpanded && lazyGridState.isScrollInProgress) {
+   481→   481→            isFabExpanded = false
+   482→   482→        }
+   483→   483→    }
+   484→   484→
+   485→   485→    LaunchedEffect(selectionManager.isInSelectionMode) {
+   486→   486→        if (selectionManager.isInSelectionMode) {
+   487→   487→            isFabExpanded = false
+   488→   488→        }
+   489→   489→    }
+   490→   490→
+   491→   491→    BackHandler(enabled = isFabExpanded) {
+   492→   492→        isFabExpanded = false
+   493→   493→    }
+   494→   494→
+   495→   495→    BackHandler(enabled = selectionManager.isInSelectionMode) {
+   496→   496→        selectionManager.clearSelection()
+   497→   497→    }
+   498→   498→
+   499→   499→    if (showQuickSettingsDialog) {
+   500→   500→        QuickSettingsDialog(
+   501→   501→            applicationPreferences = uiState.preferences,
+   502→   502→            onDismiss = { showQuickSettingsDialog = false },
+   503→   503→            updatePreferences = { onEvent(MediaPickerUiEvent.UpdateMenu(it)) },
+   504→   504→        )
+   505→   505→    }
+   506→   506→
+   507→   507→    if (showUrlDialog) {
+   508→   508→        NetworkUrlDialog(
+   509→   509→            onDismiss = { showUrlDialog = false },
+   510→   510→            onDone = { onPlayVideo(it.toUri()) },
+   511→   511→        )
+   512→   512→    }
+   513→   513→
+   514→   514→    showRenameActionFor?.let { video ->
+   515→   515→        RenameDialog(
+   516→   516→            name = video.displayName,
+   517→   517→            onDismiss = { showRenameActionFor = null },
+   518→   518→            onDone = {
+   519→   519→                onEvent(MediaPickerUiEvent.RenameVideo(video.uriString.toUri(), it))
+   520→   520→                showRenameActionFor = null
+   521→   521→                selectionManager.clearSelection()
+   522→   522→            },
+   523→   523→        )
+   524→   524→    }
+   525→   525→
+   526→   526→    showInfoActionFor?.let { video ->
+   527→   527→        VideoInfoDialog(
+   528→   528→            video = video,
+   529→   529→            onDismiss = { showInfoActionFor = null },
+   530→   530→        )
+   531→   531→    }
+   532→   532→
+   533→   533→    if (showDeleteVideosConfirmation) {
+   534→   534→        DeleteConfirmationDialog(
+   535→   535→            selectedVideos = selectionManager.selectedVideos,
+   536→   536→            selectedFolders = selectionManager.selectedFolders,
+   537→   537→            onConfirm = {
+   538→   538→                onEvent(MediaPickerUiEvent.DeleteVideos(selectionManager.allSelectedVideos.map { it.uriString }))
+   539→   539→                selectionManager.clearSelection()
+   540→   540→                showDeleteVideosConfirmation = false
+   541→   541→            },
+   542→   542→            onCancel = { showDeleteVideosConfirmation = false },
+   543→   543→        )
+   544→   544→    }
+   545→   545→}
+   546→   546→
+   547→   547→@Composable
+   548→   548→private fun DeleteConfirmationDialog(
+   549→   549→    modifier: Modifier = Modifier,
+   550→   550→    selectedVideos: Set<SelectedVideo>,
+   551→   551→    selectedFolders: Set<SelectedFolder>,
+   552→   552→    onConfirm: () -> Unit,
+   553→   553→    onCancel: () -> Unit,
+   554→   554→) {
+   555→   555→    NextDialog(
+   556→   556→        onDismissRequest = onCancel,
+   557→   557→        title = {
+   558→   558→            Text(
+   559→   559→                text = when {
+   560→   560→                    selectedVideos.isEmpty() -> when (selectedFolders.size) {
+   561→   561→                        1 -> stringResource(R.string.delete_one_folder)
+   562→   562→                        else -> stringResource(R.string.delete_folders, selectedFolders.size)
+   563→   563→                    }
+   564→   564→
+   565→   565→                    selectedFolders.isEmpty() -> when (selectedVideos.size) {
+   566→   566→                        1 -> stringResource(R.string.delete_one_video)
+   567→   567→                        else -> stringResource(R.string.delete_videos, selectedVideos.size)
+   568→   568→                    }
+   569→   569→
+   570→   570→                    else -> stringResource(R.string.delete_items, selectedFolders.size + selectedVideos.size)
+   571→   571→                },
+   572→   572→                modifier = Modifier.fillMaxWidth(),
+   573→   573→            )
+   574→   574→        },
+   575→   575→        confirmButton = {
+   576→   576→            TextButton(
+   577→   577→                onClick = onConfirm,
+   578→   578→                modifier = modifier,
+   579→   579→            ) {
+   580→   580→                Text(text = stringResource(R.string.delete))
+   581→   581→            }
+   582→   582→        },
+   583→   583→        dismissButton = { CancelButton(onClick = onCancel) },
+   584→   584→        modifier = modifier,
+   585→   585→        content = {
+   586→   586→            Text(
+   587→   587→                text = if ((selectedFolders.size + selectedVideos.size) == 1) {
+   588→   588→                    stringResource(R.string.delete_item_info)
+   589→   589→                } else {
+   590→   590→                    stringResource(R.string.delete_items_info)
+   591→   591→                },
+   592→   592→                style = MaterialTheme.typography.titleSmall,
+   593→   593→            )
+   594→   594→        },
+   595→   595→    )
+   596→   596→}
+   597→   597→
+   598→   598→@Composable
+   599→   599→private fun NetworkUrlDialog(
+   600→   600→    onDismiss: () -> Unit,
+   601→   601→    onDone: (String) -> Unit,
+   602→   602→) {
+   603→   603→    var url by rememberSaveable { mutableStateOf("") }
+   604→   604→    NextDialog(
+   605→   605→        onDismissRequest = onDismiss,
+   606→   606→        title = { Text(stringResource(R.string.network_stream)) },
+   607→   607→        content = {
+   608→   608→            Text(text = stringResource(R.string.enter_a_network_url))
+   609→   609→            Spacer(modifier = Modifier.height(10.dp))
+   610→   610→            OutlinedTextField(
+   611→   611→                value = url,
+   612→   612→                onValueChange = { url = it },
+   613→   613→                modifier = Modifier.fillMaxWidth(),
+   614→   614→                placeholder = { Text(text = stringResource(R.string.example_url)) },
+   615→   615→            )
+   616→   616→        },
+   617→   617→        confirmButton = {
+   618→   618→            DoneButton(
+   619→   619→                enabled = url.isNotBlank(),
+   620→   620→                onClick = { onDone(url) },
+   621→   621→            )
+   622→   622→        },
+   623→   623→        dismissButton = { CancelButton(onClick = onDismiss) },
+   624→   624→    )
+   625→   625→}
+   626→   626→
+   627→   627→@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+   628→   628→@Composable
+   629→   629→private fun SelectionActionsSheet(
+   630→   630→    modifier: Modifier = Modifier,
+   631→   631→    show: Boolean,
+   632→   632→    showRenameAction: Boolean,
+   633→   633→    showInfoAction: Boolean,
+   634→   634→    selectedFavoriteState: Boolean,
+   635→   635→    onPlayAction: () -> Unit,
+   636→   636→    onFavoriteAction: () -> Unit,
+   637→   637→    onRenameAction: () -> Unit,
+   638→   638→    onShareAction: () -> Unit,
+   639→   639→    onInfoAction: () -> Unit,
+   640→   640→    onDeleteAction: () -> Unit,
+   641→   641→    onMoveToPrivacyFolderAction: (() -> Unit)? = null,
+   642→   642→) {
+   643→   643→    AnimatedVisibility(
+   644→   644→        modifier = modifier.padding(
+   645→   645→            start = WindowInsets.displayCutout.asPaddingValues()
+   646→   646→                .calculateStartPadding(LocalLayoutDirection.current),
+   647→   647→        ),
+   648→   648→        visible = show,
+   649→   649→        enter = slideInVertically { it },
+   650→   650→        exit = slideOutVertically { it },
+   651→   651→    ) {
+   652→   652→        val shape = MaterialTheme.shapes.largeIncreased.copy(
+   653→   653→            bottomStart = ZeroCornerSize,
+   654→   654→            bottomEnd = ZeroCornerSize,
+   655→   655→        )
+   656→   656→        Column(modifier = Modifier.fillMaxWidth()) {
+   657→   657→            Row(
+   658→   658→                modifier = Modifier
+   659→   659→                    .align(Alignment.CenterHorizontally)
+   660→   660→                    .fillMaxWidth()
+   661→   661→                    .background(
+   662→   662→                        color = MaterialTheme.colorScheme.surfaceContainer,
+   663→   663→                        shape = shape,
+   664→   664→                    )
+   665→   665→                    .clip(shape)
+   666→   666→                    .horizontalScroll(rememberScrollState())
+   667→   667→                    .navigationBarsPadding()
+   668→   668→                    .padding(
+   669→   669→                        horizontal = 8.dp,
+   670→   670→                        vertical = 12.dp,
+   671→   671→                    ),
+   672→   672→                verticalAlignment = Alignment.CenterVertically,
+   673→   673→                horizontalArrangement = Arrangement.SpaceEvenly,
+   674→   674→            ) {
+   675→   675→                SelectionAction(
+   676→   676→                    imageVector = NextIcons.Play,
+   677→   677→                    title = stringResource(R.string.play),
+   678→   678→                    onClick = onPlayAction,
+   679→   679→                )
+   680→   680→                SelectionAction(
+   681→   681→                    imageVector = if (selectedFavoriteState) NextIcons.FavouriteFilled else NextIcons.FavouriteOutline,
+   682→   682→                    title = if (selectedFavoriteState) "Unfavorite" else "Favorite",
+   683→   683→                    onClick = onFavoriteAction,
+   684→   684→                )
+   685→   685→                if (showRenameAction) {
+   686→   686→                    SelectionAction(
+   687→   687→                        imageVector = NextIcons.Edit,
+   688→   688→                        title = stringResource(R.string.rename),
+   689→   689→                        onClick = onRenameAction,
+   690→   690→                    )
+   691→   691→                }
+   692→   692→                SelectionAction(
+   693→   693→                    imageVector = NextIcons.Share,
+   694→   694→                    title = stringResource(R.string.share),
+   695→   695→                    onClick = onShareAction,
+   696→   696→                )
+   697→   697→                if (showInfoAction) {
+   698→   698→                    SelectionAction(
+   699→   699→                        imageVector = NextIcons.Info,
+   700→   700→                        title = stringResource(id = R.string.info),
+   701→   701→                        onClick = onInfoAction,
+   702→   702→                    )
+   703→   703→                }
+   704→   704→                onMoveToPrivacyFolderAction?.let { action ->
+   705→   705→                    SelectionAction(
+   706→   706→                        imageVector = NextIcons.Lock,
+   707→   707→                        title = "Privacy",
+   708→   708→                        onClick = action,
+   709→   709→                    )
+   710→   710→                }
+   711→   711→                SelectionAction(
+   712→   712→                    imageVector = NextIcons.Delete,
+   713→   713→                    title = stringResource(id = R.string.delete),
+   714→   714→                    onClick = onDeleteAction,
+   715→   715→                )
+   716→   716→            }
+   717→   717→        }
+   718→   718→    }
+   719→   719→}
+   720→   720→
+   721→   721→@Composable
+   722→   722→private fun SelectionAction(
+   723→   723→    imageVector: ImageVector,
+   724→   724→    title: String,
+   725→   725→    onClick: () -> Unit,
+   726→   726→) {
+   727→   727→    Column(
+   728→   728→        modifier = Modifier
+   729→   729→            .defaultMinSize(
+   730→   730→                minWidth = 75.dp,
+   731→   731→                minHeight = 64.dp,
+   732→   732→            )
+   733→   733→            .clip(RoundedCornerShape(12.dp))
+   734→   734→            .clickable(onClick = onClick)
+   735→   735→            .padding(
+   736→   736→                horizontal = 16.dp,
+   737→   737→                vertical = 8.dp,
+   738→   738→            ),
+   739→   739→        verticalArrangement = Arrangement.Center,
+   740→   740→        horizontalAlignment = Alignment.CenterHorizontally,
+   741→   741→    ) {
+   742→   742→        Icon(
+   743→   743→            imageVector = imageVector,
+   744→   744→            contentDescription = title,
+   745→   745→            modifier = Modifier.size(24.dp),
+   746→   746→            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+   747→   747→        )
+   748→   748→        Spacer(modifier = Modifier.size(4.dp))
+   749→   749→        Text(
+   750→   750→            text = title,
+   751→   751→            modifier = Modifier,
+   752→   752→            style = MaterialTheme.typography.labelLarge,
+   753→   753→            color = MaterialTheme.colorScheme.onSurfaceVariant,
+   754→   754→            textAlign = TextAlign.Center,
+   755→   755→        )
+   756→   756→    }
+   757→   757→}
+   758→   758→
+   759→   759→@PreviewScreenSizes
+   760→   760→@PreviewLightDark
+   761→   761→@Composable
+   762→   762→private fun MediaPickerScreenPreview(
+   763→   763→    @PreviewParameter(VideoPickerPreviewParameterProvider::class)
+   764→   764→    videos: List<Video>,
+   765→   765→) {
+   766→   766→    NextPlayerTheme {
+   767→   767→        MediaPickerScreen(
+   768→   768→            uiState = MediaPickerUiState(
+   769→   769→                folderName = null,
+   770→   770→                mediaDataState = DataState.Success(
+   771→   771→                    value = Folder(
+   772→   772→                        name = "Root Folder",
+   773→   773→                        path = "/root",
+   774→   774→                        dateModified = System.currentTimeMillis(),
+   775→   775→                        folderList = listOf(
+   776→   776→                            Folder(name = "Folder 1", path = "/root/folder1", dateModified = System.currentTimeMillis()),
+   777→   777→                            Folder(name = "Folder 2", path = "/root/folder2", dateModified = System.currentTimeMillis()),
+   778→   778→                        ),
+   779→   779→                        mediaList = videos,
+   780→   780→                    ),
+   781→   781→                ),
+   782→   782→                preferences = ApplicationPreferences().copy(
+   783→   783→                    mediaViewMode = MediaViewMode.FOLDER_TREE,
+   784→   784→                    mediaLayoutMode = MediaLayoutMode.GRID,
+   785→   785→                ),
+   786→   786→            ),
+   787→   787→        )
+   788→   788→    }
+   789→   789→}
+   790→   790→
+   791→   791→@Preview
+   792→   792→@Composable
+   793→   793→private fun ButtonPreview() {
+   794→   794→    Surface {
+   795→   795→        TextIconToggleButton(
+   796→   796→            text = "Title",
+   797→   797→            icon = NextIcons.Title,
+   798→   798→            onClick = {},
+   799→   799→        )
+   800→   800→    }
+   801→   801→}
+   802→   802→
+   803→   803→@DayNightPreview
+   804→   804→@Composable
+   805→   805→private fun MediaPickerNoVideosFoundPreview() {
+   806→   806→    NextPlayerTheme {
+   807→   807→        Surface {
+   808→   808→            MediaPickerScreen(
+   809→   809→                uiState = MediaPickerUiState(
+   810→   810→                    folderName = null,
+   811→   811→                    mediaDataState = DataState.Success(null),
+   812→   812→                    preferences = ApplicationPreferences(),
+   813→   813→                ),
+   814→   814→            )
+   815→   815→        }
+   816→   816→    }
+   817→   817→}
+   818→   818→
+   819→   819→@DayNightPreview
+   820→   820→@Composable
+   821→   821→private fun MediaPickerLoadingPreview() {
+   822→   822→    NextPlayerTheme {
+   823→   823→        Surface {
+   824→   824→            MediaPickerScreen(
+   825→   825→                uiState = MediaPickerUiState(
+   826→   826→                    folderName = null,
+   827→   827→                    mediaDataState = DataState.Loading,
+   828→   828→                    preferences = ApplicationPreferences(),
+   829→   829→                ),
+   830→   830→            )
+   831→   831→        }
+   832→   832→    }
+   833→   833→}
+   834→   834→

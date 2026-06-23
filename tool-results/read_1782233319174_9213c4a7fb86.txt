@@ -1,0 +1,787 @@
+     1→package dev.anilbeesetti.nextplayer.feature.player
+     2→
+     3→import android.annotation.SuppressLint
+     4→import android.app.PictureInPictureParams
+     5→import android.content.ComponentName
+     6→import android.content.ContentValues
+     7→import android.content.Intent
+     8→import android.graphics.Bitmap
+     9→import android.graphics.Color
+    10→import android.media.MediaCodec
+    11→import android.media.MediaExtractor
+    12→import android.media.MediaFormat
+    13→import android.media.MediaMuxer
+    14→import android.net.Uri
+    15→import android.os.Build
+    16→import android.os.Bundle
+    17→import android.os.Environment
+    18→import android.os.Handler
+    19→import android.os.Looper
+    20→import android.provider.MediaStore
+    21→import android.util.Rational
+    22→import android.view.PixelCopy
+    23→import android.view.SurfaceView
+    24→import android.view.View
+    25→import android.view.ViewGroup
+    26→import android.view.WindowManager
+    27→import android.widget.Toast
+    28→import androidx.activity.ComponentActivity
+    29→import androidx.activity.SystemBarStyle
+    30→import androidx.activity.compose.setContent
+    31→import androidx.activity.enableEdgeToEdge
+    32→import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+    33→import androidx.activity.viewModels
+    34→import androidx.compose.foundation.layout.Arrangement
+    35→import androidx.compose.foundation.layout.Box
+    36→import androidx.compose.foundation.layout.Column
+    37→import androidx.compose.foundation.layout.Row
+    38→import androidx.compose.foundation.layout.Spacer
+    39→import androidx.compose.foundation.layout.fillMaxWidth
+    40→import androidx.compose.foundation.layout.height
+    41→import androidx.compose.foundation.layout.padding
+    42→import androidx.compose.material3.AlertDialog
+    43→import androidx.compose.material3.Button
+    44→import androidx.compose.material3.CircularProgressIndicator
+    45→import androidx.compose.material3.MaterialTheme
+    46→import androidx.compose.material3.Slider
+    47→import androidx.compose.material3.Text
+    48→import androidx.compose.material3.TextButton
+    49→import androidx.compose.runtime.CompositionLocalProvider
+    50→import androidx.compose.runtime.LaunchedEffect
+    51→import androidx.compose.runtime.compositionLocalOf
+    52→import androidx.compose.runtime.getValue
+    53→import androidx.compose.runtime.mutableFloatStateOf
+    54→import androidx.compose.runtime.mutableLongStateOf
+    55→import androidx.compose.runtime.mutableStateOf
+    56→import androidx.compose.runtime.remember
+    57→import androidx.compose.runtime.rememberCoroutineScope
+    58→import androidx.compose.runtime.setValue
+    59→import androidx.compose.ui.Alignment
+    60→import androidx.compose.ui.Modifier
+    61→import androidx.compose.ui.unit.dp
+    62→import androidx.core.util.Consumer
+    63→import androidx.lifecycle.compose.LifecycleStartEffect
+    64→import androidx.lifecycle.compose.collectAsStateWithLifecycle
+    65→import androidx.lifecycle.lifecycleScope
+    66→import androidx.media3.common.C
+    67→import androidx.media3.common.MediaItem
+    68→import androidx.media3.common.MediaMetadata
+    69→import androidx.media3.common.MimeTypes
+    70→import androidx.media3.common.Player
+    71→import androidx.media3.session.MediaController
+    72→import androidx.media3.session.SessionToken
+    73→import com.google.common.util.concurrent.ListenableFuture
+    74→import dagger.hilt.android.AndroidEntryPoint
+    75→import dev.anilbeesetti.nextplayer.core.common.extensions.getMediaContentUri
+    76→import dev.anilbeesetti.nextplayer.core.ui.R as coreUiR
+    77→import dev.anilbeesetti.nextplayer.core.ui.theme.NextPlayerTheme
+    78→import dev.anilbeesetti.nextplayer.feature.player.extensions.coerce
+    79→import dev.anilbeesetti.nextplayer.feature.player.extensions.registerForSuspendActivityResult
+    80→import dev.anilbeesetti.nextplayer.feature.player.extensions.setExtras
+    81→import dev.anilbeesetti.nextplayer.feature.player.extensions.uriToSubtitleConfiguration
+    82→import dev.anilbeesetti.nextplayer.feature.player.service.PlayerService
+    83→import dev.anilbeesetti.nextplayer.feature.player.service.addSubtitleTrack
+    84→import dev.anilbeesetti.nextplayer.feature.player.service.stopPlayerSession
+    85→import dev.anilbeesetti.nextplayer.feature.player.utils.PlayerApi
+    86→import dev.anilbeesetti.nextplayer.feature.player.utils.ScreenshotUtil
+    87→import java.io.File
+    88→import java.util.concurrent.CopyOnWriteArrayList
+    89→import kotlinx.coroutines.Dispatchers
+    90→import kotlinx.coroutines.guava.await
+    91→import kotlinx.coroutines.launch
+    92→import kotlinx.coroutines.withContext
+    93→
+    94→val LocalHidePlayerButtonsBackground = compositionLocalOf { false }
+    95→
+    96→@SuppressLint("UnsafeOptInUsageError")
+    97→@AndroidEntryPoint
+    98→class PlayerActivity : ComponentActivity() {
+    99→
+   100→    private val viewModel: PlayerViewModel by viewModels()
+   101→    val playerPreferences get() = viewModel.uiState.value.playerPreferences
+   102→
+   103→    private val onWindowAttributesChangedListener = CopyOnWriteArrayList<Consumer<WindowManager.LayoutParams?>>()
+   104→
+   105→    private var isPlaybackFinished = false
+   106→    private var playInBackground: Boolean = false
+   107→    private var isIntentNew: Boolean = true
+   108→
+   109→    private var controllerFuture: ListenableFuture<MediaController>? = null
+   110→    private var mediaController: MediaController? = null
+   111→    private lateinit var playerApi: PlayerApi
+   112→
+   113→    private val playbackStateListener: Player.Listener = playbackStateListener()
+   114→
+   115→    private val subtitleFileSuspendLauncher = registerForSuspendActivityResult(OpenDocument())
+   116→
+   117→    override fun onCreate(savedInstanceState: Bundle?) {
+   118→        super.onCreate(savedInstanceState)
+   119→        enableEdgeToEdge(
+   120→            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+   121→            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+   122→        )
+   123→
+   124→        setContent {
+   125→            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+   126→            var player by remember { mutableStateOf<MediaController?>(null) }
+   127→            var showTrimDialog by remember { mutableStateOf(false) }
+   128→
+   129→            LifecycleStartEffect(Unit) {
+   130→                maybeInitControllerFuture()
+   131→                lifecycleScope.launch {
+   132→                    player = controllerFuture?.await()
+   133→                }
+   134→
+   135→                onStopOrDispose {
+   136→                    player = null
+   137→                }
+   138→            }
+   139→
+   140→            CompositionLocalProvider(LocalHidePlayerButtonsBackground provides (uiState.playerPreferences?.hidePlayerButtonsBackground == true)) {
+   141→                NextPlayerTheme(darkTheme = true) {
+   142→                    MediaPlayerScreen(
+   143→                        player = player,
+   144→                        viewModel = viewModel,
+   145→                        playerPreferences = uiState.playerPreferences ?: return@NextPlayerTheme,
+   146→                        onSelectSubtitleClick = {
+   147→                            lifecycleScope.launch {
+   148→                                val uri = subtitleFileSuspendLauncher.launch(
+   149→                                    arrayOf(
+   150→                                        MimeTypes.APPLICATION_SUBRIP,
+   151→                                        MimeTypes.APPLICATION_TTML,
+   152→                                        MimeTypes.TEXT_VTT,
+   153→                                        MimeTypes.TEXT_SSA,
+   154→                                        MimeTypes.BASE_TYPE_APPLICATION + "/octet-stream",
+   155→                                        MimeTypes.BASE_TYPE_TEXT + "/*",
+   156→                                    ),
+   157→                                ) ?: return@launch
+   158→                                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+   159→                                maybeInitControllerFuture()
+   160→                                controllerFuture?.await()?.addSubtitleTrack(uri)
+   161→                            }
+   162→                        },
+   163→                        onBackClick = { finishAndStopPlayerSession() },
+   164→                        onPlayInBackgroundClick = {
+   165→                            playInBackground = true
+   166→                            finish()
+   167→                        },
+   168→                        onScreenshotClick = { captureScreenshot() },
+   169→                        onShareClick = { shareCurrentVideo() },
+   170→                        onTrimClick = { showTrimDialog = true },
+   171→                        onVideoToAudioClick = { convertVideoToAudio() },
+   172→                        onReversePlayClick = { reversePlay() },
+   173→                    )
+   174→
+   175→                    if (showTrimDialog) {
+   176→                        val currentPlayer = player
+   177→                        val videoUri = mediaController?.currentMediaItem?.localConfiguration?.uri ?: intent.data
+   178→                        TrimVideoDialog(
+   179→                            videoUri = videoUri,
+   180→                            durationMs = currentPlayer?.duration?.takeIf { it > 0 } ?: 0L,
+   181→                            currentPositionMs = currentPlayer?.currentPosition ?: 0L,
+   182→                            onDismiss = { showTrimDialog = false },
+   183→                            onTrimConfirmed = { startMs, endMs ->
+   184→                                showTrimDialog = false
+   185→                                if (videoUri != null) trimVideo(videoUri, startMs, endMs)
+   186→                            },
+   187→                        )
+   188→                    }
+   189→                }
+   190→            }
+   191→        }
+   192→
+   193→        playerApi = PlayerApi(this)
+   194→    }
+   195→
+   196→    override fun onUserLeaveHint() {
+   197→        super.onUserLeaveHint()
+   198→        // PiP fix — handle ALL Android versions from O (8.0) onwards.
+   199→        //
+   200→        // CRITICAL: On S+ (API 31+), setAutoEnterEnabled(true) handles PiP automatically
+   201→        // when the user leaves. We must NOT call enterPictureInPictureMode() manually on S+
+   202→        // — doing both causes a conflict that breaks PiP entirely.
+   203→        //
+   204→        // On O..R (API 26..30), setAutoEnterEnabled doesn't exist, so we call
+   205→        // enterPictureInPictureMode() explicitly.
+   206→        //
+   207→        // 32-bit devices: aspect ratio is clamped via Rational.coercePiPSafe() to the
+   208→        // Android-required 1:2.39..2.39:1 range to prevent IllegalArgumentException.
+   209→        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+   210→            mediaController?.isPlaying == true
+   211→        ) {
+   212→            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+   213→                // Android 12+ — setAutoEnterEnabled was already set in onCreate via
+   214→                // PictureInPictureState. System handles entry automatically.
+   215→                // Do NOT call enterPictureInPictureMode here — it conflicts.
+   216→                return
+   217→            }
+   218→            // O..R — explicit entry required
+   219→            runCatching {
+   220→                val width = mediaController?.videoSize?.width ?: 0
+   221→                val height = mediaController?.videoSize?.height ?: 0
+   222→                val aspectRatio = if (width > 0 && height > 0) {
+   223→                    Rational(width, height).coerce()
+   224→                } else {
+   225→                    Rational(16, 9)
+   226→                }
+   227→                val params = PictureInPictureParams.Builder()
+   228→                    .setAspectRatio(aspectRatio)
+   229→                    .build()
+   230→                enterPictureInPictureMode(params)
+   231→            }.onFailure { e ->
+   232→                android.util.Log.w("PlayerActivity", "PiP entry failed", e)
+   233→            }
+   234→        }
+   235→    }
+   236→
+   237→    private fun convertVideoToAudio() {
+   238→        val videoUri = mediaController?.currentMediaItem?.localConfiguration?.uri ?: intent.data ?: run {
+   239→            Toast.makeText(this, "No video to convert", Toast.LENGTH_SHORT).show()
+   240→            return
+   241→        }
+   242→        Toast.makeText(this, "Converting to audio...", Toast.LENGTH_LONG).show()
+   243→        lifecycleScope.launch {
+   244→            withContext(Dispatchers.IO) {
+   245→                try {
+   246→                    val extractor = MediaExtractor()
+   247→                    extractor.setDataSource(this@PlayerActivity, videoUri, null)
+   248→                    var audioTrackIndex = -1
+   249→                    for (i in 0 until extractor.trackCount) {
+   250→                        val format = extractor.getTrackFormat(i)
+   251→                        val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+   252→                        if (mime.startsWith("audio/")) {
+   253→                            audioTrackIndex = i
+   254→                            break
+   255→                        }
+   256→                    }
+   257→                    if (audioTrackIndex == -1) {
+   258→                        withContext(Dispatchers.Main) {
+   259→                            Toast.makeText(this@PlayerActivity, "No audio track found in this video", Toast.LENGTH_SHORT).show()
+   260→                        }
+   261→                        extractor.release()
+   262→                        return@withContext
+   263→                    }
+   264→                    extractor.selectTrack(audioTrackIndex)
+   265→                    val audioFormat = extractor.getTrackFormat(audioTrackIndex)
+   266→                    val originalName = videoUri.lastPathSegment?.substringBeforeLast(".") ?: "audio_${System.currentTimeMillis()}"
+   267→                    val outputName = "${originalName}_audio.m4a"
+   268→                    val buffer = java.nio.ByteBuffer.allocate(1024 * 1024)
+   269→                    val bufferInfo = MediaCodec.BufferInfo()
+   270→                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+   271→                        val values = ContentValues().apply {
+   272→                            put(MediaStore.Audio.Media.DISPLAY_NAME, outputName)
+   273→                            put(MediaStore.Audio.Media.MIME_TYPE, "audio/mp4")
+   274→                            put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC)
+   275→                        }
+   276→                        val outputUri = contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+   277→                        if (outputUri == null) {
+   278→                            withContext(Dispatchers.Main) {
+   279→                                Toast.makeText(this@PlayerActivity, "Failed to create output file", Toast.LENGTH_SHORT).show()
+   280→                            }
+   281→                            extractor.release()
+   282→                            return@withContext
+   283→                        }
+   284→                        contentResolver.openFileDescriptor(outputUri, "w")?.use { pfd ->
+   285→                            val muxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+   286→                            val audioTrackMuxer = muxer.addTrack(audioFormat)
+   287→                            muxer.start()
+   288→                            while (true) {
+   289→                                val chunkSize = extractor.readSampleData(buffer, 0)
+   290→                                if (chunkSize < 0) break
+   291→                                bufferInfo.size = chunkSize
+   292→                                bufferInfo.offset = 0
+   293→                                bufferInfo.presentationTimeUs = extractor.sampleTime
+   294→                                bufferInfo.flags = extractor.sampleFlags
+   295→                                muxer.writeSampleData(audioTrackMuxer, buffer, bufferInfo)
+   296→                                extractor.advance()
+   297→                            }
+   298→                            muxer.stop()
+   299→                            muxer.release()
+   300→                        }
+   301→                    } else {
+   302→                        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+   303→                        dir.mkdirs()
+   304→                        val file = File(dir, outputName)
+   305→                        val muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+   306→                        val audioTrackMuxer = muxer.addTrack(audioFormat)
+   307→                        muxer.start()
+   308→                        while (true) {
+   309→                            val chunkSize = extractor.readSampleData(buffer, 0)
+   310→                            if (chunkSize < 0) break
+   311→                            bufferInfo.size = chunkSize
+   312→                            bufferInfo.offset = 0
+   313→                            bufferInfo.presentationTimeUs = extractor.sampleTime
+   314→                            bufferInfo.flags = extractor.sampleFlags
+   315→                            muxer.writeSampleData(audioTrackMuxer, buffer, bufferInfo)
+   316→                            extractor.advance()
+   317→                        }
+   318→                        muxer.stop()
+   319→                        muxer.release()
+   320→                    }
+   321→                    extractor.release()
+   322→                    withContext(Dispatchers.Main) {
+   323→                        Toast.makeText(this@PlayerActivity, "Audio saved to Music: $outputName", Toast.LENGTH_LONG).show()
+   324→                    }
+   325→                } catch (e: Exception) {
+   326→                    e.printStackTrace()
+   327→                    withContext(Dispatchers.Main) {
+   328→                        Toast.makeText(this@PlayerActivity, "Conversion failed: ${e.message}", Toast.LENGTH_SHORT).show()
+   329→                    }
+   330→                }
+   331→            }
+   332→        }
+   333→    }
+   334→
+   335→    private fun trimVideo(videoUri: Uri, startMs: Long, endMs: Long) {
+   336→        Toast.makeText(this, "Trimming video...", Toast.LENGTH_LONG).show()
+   337→        lifecycleScope.launch {
+   338→            withContext(Dispatchers.IO) {
+   339→                try {
+   340→                    val extractor = MediaExtractor()
+   341→                    extractor.setDataSource(this@PlayerActivity, videoUri, null)
+   342→
+   343→                    val startUs = startMs * 1000L
+   344→                    val endUs = endMs * 1000L
+   345→                    val originalName = videoUri.lastPathSegment?.substringBeforeLast(".") ?: "video_${System.currentTimeMillis()}"
+   346→                    val outputName = "${originalName}_trimmed.mp4"
+   347→                    val buffer = java.nio.ByteBuffer.allocate(2 * 1024 * 1024)
+   348→                    val bufferInfo = MediaCodec.BufferInfo()
+   349→
+   350→                    val doTrim: (MediaMuxer) -> Unit = { muxer ->
+   351→                        val trackMap = mutableMapOf<Int, Int>()
+   352→                        for (i in 0 until extractor.trackCount) {
+   353→                            val format = extractor.getTrackFormat(i)
+   354→                            val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+   355→                            if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+   356→                                extractor.selectTrack(i)
+   357→                                trackMap[i] = muxer.addTrack(format)
+   358→                            }
+   359→                        }
+   360→                        muxer.start()
+   361→
+   362→                        for ((srcTrack, dstTrack) in trackMap) {
+   363→                            extractor.unselectTrack(srcTrack)
+   364→                        }
+   365→                        for ((srcTrack, dstTrack) in trackMap) {
+   366→                            extractor.selectTrack(srcTrack)
+   367→                            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+   368→                            while (true) {
+   369→                                val chunkSize = extractor.readSampleData(buffer, 0)
+   370→                                if (chunkSize < 0) break
+   371→                                val sampleTime = extractor.sampleTime
+   372→                                if (sampleTime > endUs) break
+   373→                                if (sampleTime >= startUs && extractor.sampleTrackIndex == srcTrack) {
+   374→                                    bufferInfo.size = chunkSize
+   375→                                    bufferInfo.offset = 0
+   376→                                    bufferInfo.presentationTimeUs = sampleTime - startUs
+   377→                                    bufferInfo.flags = extractor.sampleFlags
+   378→                                    muxer.writeSampleData(dstTrack, buffer, bufferInfo)
+   379→                                }
+   380→                                extractor.advance()
+   381→                            }
+   382→                            extractor.unselectTrack(srcTrack)
+   383→                        }
+   384→                        muxer.stop()
+   385→                        muxer.release()
+   386→                        extractor.release()
+   387→                    }
+   388→
+   389→                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+   390→                        val values = ContentValues().apply {
+   391→                            put(MediaStore.Video.Media.DISPLAY_NAME, outputName)
+   392→                            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+   393→                            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES)
+   394→                        }
+   395→                        val outputUri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+   396→                        if (outputUri == null) {
+   397→                            withContext(Dispatchers.Main) {
+   398→                                Toast.makeText(this@PlayerActivity, "Failed to create output file", Toast.LENGTH_SHORT).show()
+   399→                            }
+   400→                            extractor.release()
+   401→                            return@withContext
+   402→                        }
+   403→                        contentResolver.openFileDescriptor(outputUri, "w")?.use { pfd ->
+   404→                            val muxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+   405→                            doTrim(muxer)
+   406→                        }
+   407→                    } else {
+   408→                        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+   409→                        dir.mkdirs()
+   410→                        val file = File(dir, outputName)
+   411→                        val muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+   412→                        doTrim(muxer)
+   413→                    }
+   414→
+   415→                    withContext(Dispatchers.Main) {
+   416→                        Toast.makeText(this@PlayerActivity, "Trimmed video saved to Movies: $outputName", Toast.LENGTH_LONG).show()
+   417→                    }
+   418→                } catch (e: Exception) {
+   419→                    e.printStackTrace()
+   420→                    withContext(Dispatchers.Main) {
+   421→                        Toast.makeText(this@PlayerActivity, "Trim failed: ${e.message}", Toast.LENGTH_SHORT).show()
+   422→                    }
+   423→                }
+   424→            }
+   425→        }
+   426→    }
+   427→
+   428→    private fun reversePlay() {
+   429→        val duration = mediaController?.duration ?: 0L
+   430→        val position = mediaController?.currentPosition ?: 0L
+   431→        if (duration > 0) {
+   432→            mediaController?.seekTo(duration - position)
+   433→            mediaController?.play()
+   434→            Toast.makeText(this, "Playing from end. Use 2x long-press speed for fast playback.", Toast.LENGTH_SHORT).show()
+   435→        }
+   436→    }
+   437→
+   438→    private fun shareCurrentVideo() {
+   439→        val videoUri = mediaController?.currentMediaItem?.localConfiguration?.uri ?: intent.data ?: return
+   440→        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+   441→            type = "video/*"
+   442→            putExtra(Intent.EXTRA_STREAM, videoUri)
+   443→            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+   444→        }
+   445→        startActivity(Intent.createChooser(shareIntent, getString(coreUiR.string.share_video)))
+   446→    }
+   447→
+   448→    private fun captureScreenshot() {
+   449→        val decorView = window.decorView
+   450→        val surfaceView = findSurfaceView(decorView)
+   451→
+   452→        if (surfaceView != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+   453→            val bitmap = Bitmap.createBitmap(
+   454→                surfaceView.width,
+   455→                surfaceView.height,
+   456→                Bitmap.Config.ARGB_8888,
+   457→            )
+   458→            try {
+   459→                PixelCopy.request(
+   460→                    surfaceView,
+   461→                    bitmap,
+   462→                    { copyResult ->
+   463→                        if (copyResult == PixelCopy.SUCCESS) {
+   464→                            ScreenshotUtil.saveScreenshot(this, bitmap)
+   465→                        } else {
+   466→                            Toast.makeText(this, coreUiR.string.screenshot_failed, Toast.LENGTH_SHORT).show()
+   467→                        }
+   468→                    },
+   469→                    Handler(Looper.getMainLooper()),
+   470→                )
+   471→            } catch (e: Exception) {
+   472→                e.printStackTrace()
+   473→                Toast.makeText(this, coreUiR.string.screenshot_failed, Toast.LENGTH_SHORT).show()
+   474→            }
+   475→        } else {
+   476→            try {
+   477→                decorView.isDrawingCacheEnabled = true
+   478→                decorView.buildDrawingCache()
+   479→                val bitmap = Bitmap.createBitmap(decorView.drawingCache)
+   480→                decorView.isDrawingCacheEnabled = false
+   481→                ScreenshotUtil.saveScreenshot(this, bitmap)
+   482→            } catch (e: Exception) {
+   483→                e.printStackTrace()
+   484→                Toast.makeText(this, coreUiR.string.screenshot_failed, Toast.LENGTH_SHORT).show()
+   485→            }
+   486→        }
+   487→    }
+   488→
+   489→    private fun findSurfaceView(view: View): SurfaceView? {
+   490→        if (view is SurfaceView) return view
+   491→        if (view is ViewGroup) {
+   492→            for (i in 0 until view.childCount) {
+   493→                val result = findSurfaceView(view.getChildAt(i))
+   494→                if (result != null) return result
+   495→            }
+   496→        }
+   497→        return null
+   498→    }
+   499→
+   500→    override fun onStart() {
+   501→        super.onStart()
+   502→        lifecycleScope.launch {
+   503→            maybeInitControllerFuture()
+   504→            mediaController = controllerFuture?.await()
+   505→
+   506→            mediaController?.run {
+   507→                updateKeepScreenOnFlag()
+   508→                addListener(playbackStateListener)
+   509→                startPlayback()
+   510→            }
+   511→        }
+   512→    }
+   513→
+   514→    override fun onStop() {
+   515→        mediaController?.run {
+   516→            viewModel.playWhenReady = playWhenReady
+   517→            removeListener(playbackStateListener)
+   518→        }
+   519→        val shouldPlayInBackground = playInBackground || playerPreferences?.autoBackgroundPlay == true
+   520→        if (subtitleFileSuspendLauncher.isAwaitingResult || !shouldPlayInBackground) {
+   521→            mediaController?.pause()
+   522→        }
+   523→
+   524→        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode) {
+   525→            finish()
+   526→            if (!shouldPlayInBackground) {
+   527→                mediaController?.stopPlayerSession()
+   528→            }
+   529→        }
+   530→
+   531→        controllerFuture?.run {
+   532→            MediaController.releaseFuture(this)
+   533→            controllerFuture = null
+   534→        }
+   535→        super.onStop()
+   536→    }
+   537→
+   538→    private fun maybeInitControllerFuture() {
+   539→        if (controllerFuture == null) {
+   540→            val sessionToken = SessionToken(applicationContext, ComponentName(applicationContext, PlayerService::class.java))
+   541→            controllerFuture = MediaController.Builder(applicationContext, sessionToken).buildAsync()
+   542→        }
+   543→    }
+   544→
+   545→    private fun startPlayback() {
+   546→        val uri = intent.data ?: return
+   547→        viewModel.setCurrentVideoUri(uri.toString())
+   548→
+   549→        val returningFromBackground = !isIntentNew && mediaController?.currentMediaItem != null
+   550→        val isNewUriTheCurrentMediaItem = mediaController?.currentMediaItem?.localConfiguration?.uri.toString() == uri.toString()
+   551→
+   552→        if (returningFromBackground || isNewUriTheCurrentMediaItem) {
+   553→            mediaController?.prepare()
+   554→            mediaController?.playWhenReady = viewModel.playWhenReady
+   555→            return
+   556→        }
+   557→
+   558→        isIntentNew = false
+   559→
+   560→        lifecycleScope.launch {
+   561→            playVideo(uri)
+   562→        }
+   563→    }
+   564→
+   565→    private suspend fun playVideo(uri: Uri) = withContext(Dispatchers.Default) {
+   566→        val mediaContentUri = getMediaContentUri(uri)
+   567→        val playlist = playerApi.getPlaylist().takeIf { it.isNotEmpty() }
+   568→            ?: mediaContentUri?.let { mediaUri ->
+   569→                viewModel.getPlaylistFromUri(mediaUri)
+   570→                    .map { it.uriString }
+   571→                    .toMutableList()
+   572→                    .apply {
+   573→                        if (!contains(mediaUri.toString())) {
+   574→                            add(index = 0, element = mediaUri.toString())
+   575→                        }
+   576→                    }
+   577→            } ?: listOf(uri.toString())
+   578→
+   579→        val mediaItemIndexToPlay = playlist.indexOfFirst {
+   580→            it == (mediaContentUri ?: uri).toString()
+   581→        }.takeIf { it >= 0 } ?: 0
+   582→
+   583→        val mediaItems = playlist.mapIndexed { index, uri ->
+   584→            MediaItem.Builder().apply {
+   585→                setUri(uri)
+   586→                setMediaId(uri)
+   587→                // Online streaming fix — add HTTP headers + user agent for http(s) URIs
+   588→                if (uri.startsWith("http://") || uri.startsWith("https://")) {
+   589→                    // Hint MIME type for streaming protocols
+   590→                    when {
+   591→                        uri.contains(".m3u8", ignoreCase = true) -> setMimeType("application/x-mpegURL")
+   592→                        uri.contains(".mpd", ignoreCase = true) -> setMimeType("application/dash+xml")
+   593→                        uri.contains(".mp3", ignoreCase = true) -> setMimeType("audio/mpeg")
+   594→                        uri.contains(".mp4", ignoreCase = true) -> setMimeType("video/mp4")
+   595→                        uri.contains(".mkv", ignoreCase = true) -> setMimeType("video/x-matroska")
+   596→                        uri.contains(".flac", ignoreCase = true) -> setMimeType("audio/flac")
+   597→                        uri.contains(".webm", ignoreCase = true) -> setMimeType("video/webm")
+   598→                    }
+   599→                }
+   600→                if (index == mediaItemIndexToPlay) {
+   601→                    setMediaMetadata(
+   602→                        MediaMetadata.Builder().apply {
+   603→                            setTitle(playerApi.title)
+   604→                            setExtras(positionMs = playerApi.position?.toLong())
+   605→                        }.build(),
+   606→                    )
+   607→                    val apiSubs = playerApi.getSubs().map { subtitle ->
+   608→                        uriToSubtitleConfiguration(
+   609→                            uri = subtitle.uri,
+   610→                            subtitleEncoding = playerPreferences?.subtitleTextEncoding ?: "",
+   611→                            isSelected = subtitle.isSelected,
+   612→                        )
+   613→                    }
+   614→                    setSubtitleConfigurations(apiSubs)
+   615→                }
+   616→            }.build()
+   617→        }
+   618→
+   619→        withContext(Dispatchers.Main) {
+   620→            mediaController?.run {
+   621→                setMediaItems(mediaItems, mediaItemIndexToPlay, playerApi.position?.toLong() ?: C.TIME_UNSET)
+   622→                playWhenReady = viewModel.playWhenReady
+   623→                prepare()
+   624→            }
+   625→        }
+   626→    }
+   627→
+   628→    private fun playbackStateListener() = object : Player.Listener {
+   629→        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+   630→            super.onMediaItemTransition(mediaItem, reason)
+   631→            intent.data = mediaItem?.localConfiguration?.uri
+   632→        }
+   633→
+   634→        override fun onIsPlayingChanged(isPlaying: Boolean) {
+   635→            super.onIsPlayingChanged(isPlaying)
+   636→            updateKeepScreenOnFlag()
+   637→        }
+   638→
+   639→        override fun onPlaybackStateChanged(playbackState: Int) {
+   640→            super.onPlaybackStateChanged(playbackState)
+   641→            when (playbackState) {
+   642→                Player.STATE_ENDED -> {
+   643→                    isPlaybackFinished = mediaController?.playbackState == Player.STATE_ENDED
+   644→                    finishAndStopPlayerSession()
+   645→                }
+   646→                else -> {}
+   647→            }
+   648→        }
+   649→
+   650→        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+   651→            super.onPlayWhenReadyChanged(playWhenReady, reason)
+   652→            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+   653→                if (mediaController?.repeatMode != Player.REPEAT_MODE_OFF) return
+   654→                isPlaybackFinished = true
+   655→                finishAndStopPlayerSession()
+   656→            }
+   657→        }
+   658→    }
+   659→
+   660→    override fun finish() {
+   661→        if (playerApi.shouldReturnResult) {
+   662→            val result = playerApi.getResult(
+   663→                isPlaybackFinished = isPlaybackFinished,
+   664→                duration = mediaController?.duration ?: C.TIME_UNSET,
+   665→                position = mediaController?.currentPosition ?: C.TIME_UNSET,
+   666→            )
+   667→            setResult(RESULT_OK, result)
+   668→        }
+   669→        super.finish()
+   670→    }
+   671→
+   672→    override fun onNewIntent(intent: Intent) {
+   673→        super.onNewIntent(intent)
+   674→        if (intent.data != null) {
+   675→            setIntent(intent)
+   676→            isIntentNew = true
+   677→            if (mediaController != null) {
+   678→                startPlayback()
+   679→            }
+   680→        }
+   681→    }
+   682→
+   683→    private fun updateKeepScreenOnFlag() {
+   684→        if (mediaController?.isPlaying == true) {
+   685→            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+   686→        } else {
+   687→            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+   688→        }
+   689→    }
+   690→
+   691→    private fun finishAndStopPlayerSession() {
+   692→        finish()
+   693→        mediaController?.stopPlayerSession()
+   694→    }
+   695→
+   696→    override fun onWindowAttributesChanged(params: WindowManager.LayoutParams?) {
+   697→        super.onWindowAttributesChanged(params)
+   698→        for (listener in onWindowAttributesChangedListener) {
+   699→            listener.accept(params)
+   700→        }
+   701→    }
+   702→
+   703→    fun addOnWindowAttributesChangedListener(listener: Consumer<WindowManager.LayoutParams?>) {
+   704→        onWindowAttributesChangedListener.add(listener)
+   705→    }
+   706→
+   707→    fun removeOnWindowAttributesChangedListener(listener: Consumer<WindowManager.LayoutParams?>) {
+   708→        onWindowAttributesChangedListener.remove(listener)
+   709→    }
+   710→}
+   711→
+   712→@androidx.compose.runtime.Composable
+   713→private fun TrimVideoDialog(
+   714→    videoUri: Uri?,
+   715→    durationMs: Long,
+   716→    currentPositionMs: Long,
+   717→    onDismiss: () -> Unit,
+   718→    onTrimConfirmed: (startMs: Long, endMs: Long) -> Unit,
+   719→) {
+   720→    val safeDuration = if (durationMs > 0) durationMs else 60_000L
+   721→    var startMs by remember { mutableLongStateOf(0L) }
+   722→    var endMs by remember { mutableLongStateOf(safeDuration) }
+   723→
+   724→    LaunchedEffect(durationMs) {
+   725→        startMs = 0L
+   726→        endMs = safeDuration
+   727→    }
+   728→
+   729→    fun formatTime(ms: Long): String {
+   730→        val totalSec = ms / 1000
+   731→        val h = totalSec / 3600
+   732→        val m = (totalSec % 3600) / 60
+   733→        val s = totalSec % 60
+   734→        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+   735→    }
+   736→
+   737→    AlertDialog(
+   738→        onDismissRequest = onDismiss,
+   739→        title = { Text("Trim Video") },
+   740→        text = {
+   741→            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+   742→                if (videoUri == null) {
+   743→                    Text("No video loaded.", color = MaterialTheme.colorScheme.error)
+   744→                } else {
+   745→                    Text("Duration: ${formatTime(safeDuration)}", style = MaterialTheme.typography.bodySmall)
+   746→
+   747→                    Text("Start: ${formatTime(startMs)}", style = MaterialTheme.typography.bodyMedium)
+   748→                    Slider(
+   749→                        value = startMs.toFloat(),
+   750→                        onValueChange = { startMs = it.toLong().coerceAtMost(endMs - 1000L) },
+   751→                        valueRange = 0f..safeDuration.toFloat(),
+   752→                        modifier = Modifier.fillMaxWidth(),
+   753→                    )
+   754→
+   755→                    Text("End: ${formatTime(endMs)}", style = MaterialTheme.typography.bodyMedium)
+   756→                    Slider(
+   757→                        value = endMs.toFloat(),
+   758→                        onValueChange = { endMs = it.toLong().coerceAtLeast(startMs + 1000L) },
+   759→                        valueRange = 0f..safeDuration.toFloat(),
+   760→                        modifier = Modifier.fillMaxWidth(),
+   761→                    )
+   762→
+   763→                    Text(
+   764→                        "Trimmed length: ${formatTime(endMs - startMs)}",
+   765→                        style = MaterialTheme.typography.bodySmall,
+   766→                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+   767→                    )
+   768→                    Text(
+   769→                        "Output will be saved to Movies folder.",
+   770→                        style = MaterialTheme.typography.bodySmall,
+   771→                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+   772→                    )
+   773→                }
+   774→            }
+   775→        },
+   776→        confirmButton = {
+   777→            Button(
+   778→                onClick = { onTrimConfirmed(startMs, endMs) },
+   779→                enabled = videoUri != null && (endMs - startMs) >= 1000L,
+   780→            ) { Text("Trim & Save") }
+   781→        },
+   782→        dismissButton = {
+   783→            TextButton(onClick = onDismiss) { Text("Cancel") }
+   784→        },
+   785→    )
+   786→}
+   787→

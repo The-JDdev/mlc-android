@@ -1,0 +1,927 @@
+     1→package dev.anilbeesetti.nextplayer.ui
+     2→
+     3→import android.content.Context
+     4→import android.content.Intent
+     5→import android.net.Uri
+     6→import android.os.Build
+     7→import android.provider.MediaStore
+     8→import android.content.ContentUris
+     9→import androidx.biometric.BiometricManager
+    10→import androidx.biometric.BiometricPrompt
+    11→import androidx.compose.foundation.background
+    12→import androidx.compose.foundation.clickable
+    13→import androidx.compose.foundation.layout.*
+    14→import androidx.compose.foundation.lazy.LazyColumn
+    15→import androidx.compose.foundation.lazy.items
+    16→import androidx.compose.foundation.shape.RoundedCornerShape
+    17→import androidx.compose.material3.*
+    18→import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
+    19→import androidx.compose.runtime.*
+    20→import androidx.compose.ui.Alignment
+    21→import androidx.compose.ui.Modifier
+    22→import androidx.compose.ui.graphics.Color
+    23→import androidx.compose.ui.platform.LocalContext
+    24→import androidx.compose.ui.res.painterResource
+    25→import androidx.compose.ui.text.font.FontWeight
+    26→import androidx.compose.ui.text.input.PasswordVisualTransformation
+    27→import androidx.compose.ui.text.style.TextOverflow
+    28→import androidx.compose.ui.unit.dp
+    29→import androidx.core.content.ContextCompat
+    30→import androidx.core.content.FileProvider
+    31→import androidx.fragment.app.FragmentActivity
+    32→import dev.anilbeesetti.nextplayer.core.ui.R as coreUiR
+    33→import dev.anilbeesetti.nextplayer.core.ui.designsystem.NextIcons
+    34→import kotlinx.coroutines.Dispatchers
+    35→import kotlinx.coroutines.launch
+    36→import kotlinx.coroutines.withContext
+    37→import java.io.File
+    38→import java.security.MessageDigest
+    39→
+    40→// ─── Constants ─────────────────────────────────────────────────────────────────
+    41→private const val PREFS_VAULT = "privacy_vault_prefs"
+    42→private const val KEY_PASSWORD_HASH = "password_hash"
+    43→private const val KEY_SECURITY_Q = "security_question"
+    44→private const val KEY_SECURITY_A_HASH = "security_answer_hash"
+    45→private const val KEY_FILE_META = "vault_files"
+    46→private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
+    47→
+    48→private val SECURITY_QUESTIONS = listOf(
+    49→    "What is your mother's maiden name?",
+    50→    "What was the name of your first pet?",
+    51→    "What city were you born in?",
+    52→    "What was the name of your first school?",
+    53→    "What is your oldest sibling's middle name?",
+    54→)
+    55→
+    56→// ─── Data Classes ─────────────────────────────────────────────────────────────
+    57→data class VaultFile(
+    58→    val id: String,
+    59→    val name: String,
+    60→    val originalPath: String,
+    61→    val type: String, // "video" or "music"
+    62→    val size: Long,
+    63→    val vaultPath: String,
+    64→)
+    65→
+    66→// ─── Helpers ─────────────────────────────────────────────────────────────────
+    67→fun sha256(input: String): String {
+    68→    val digest = MessageDigest.getInstance("SHA-256")
+    69→    val bytes = digest.digest(input.toByteArray())
+    70→    return bytes.joinToString("") { "%02x".format(it) }
+    71→}
+    72→
+    73→fun getVaultPrefs(context: Context) = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
+    74→
+    75→fun isVaultSetup(context: Context): Boolean =
+    76→    getVaultPrefs(context).contains(KEY_PASSWORD_HASH)
+    77→
+    78→fun verifyVaultPassword(context: Context, password: String): Boolean =
+    79→    getVaultPrefs(context).getString(KEY_PASSWORD_HASH, "") == sha256(password)
+    80→
+    81→fun setupVault(context: Context, password: String, question: String, answer: String) {
+    82→    getVaultPrefs(context).edit()
+    83→        .putString(KEY_PASSWORD_HASH, sha256(password))
+    84→        .putString(KEY_SECURITY_Q, question)
+    85→        .putString(KEY_SECURITY_A_HASH, sha256(answer.lowercase().trim()))
+    86→        .apply()
+    87→    getVaultDir(context, "videos").mkdirs()
+    88→    getVaultDir(context, "music").mkdirs()
+    89→}
+    90→
+    91→fun getVaultDir(context: Context, type: String): File =
+    92→    File(context.filesDir, "vault/$type")
+    93→
+    94→fun getVaultFiles(context: Context, type: String): List<VaultFile> {
+    95→    val prefs = getVaultPrefs(context)
+    96→    val raw = prefs.getStringSet("${KEY_FILE_META}_$type", emptySet()) ?: return emptyList()
+    97→    return raw.mapNotNull { s ->
+    98→        runCatching {
+    99→            val parts = s.split("|")
+   100→            VaultFile(
+   101→                id = parts[0],
+   102→                name = parts[1],
+   103→                originalPath = parts[2],
+   104→                type = parts[3],
+   105→                size = parts[4].toLong(),
+   106→                vaultPath = parts[5],
+   107→            )
+   108→        }.getOrNull()
+   109→    }
+   110→}
+   111→
+   112→fun saveVaultFileMeta(context: Context, type: String, files: List<VaultFile>) {
+   113→    val prefs = getVaultPrefs(context)
+   114→    val set = files.map { f ->
+   115→        "${f.id}|${f.name}|${f.originalPath}|${f.type}|${f.size}|${f.vaultPath}"
+   116→    }.toSet()
+   117→    prefs.edit().putStringSet("${KEY_FILE_META}_$type", set).apply()
+   118→}
+   119→
+   120→fun moveToVault(context: Context, uri: Uri, type: String): VaultFile? {
+   121→    return runCatching {
+   122→        val cursor = context.contentResolver.query(uri, null, null, null, null)
+   123→        cursor?.use { c ->
+   124→            if (!c.moveToFirst()) return null
+   125→            val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+   126→            val sizeIdx = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+   127→            val pathIdx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+   128→            val name = c.getString(nameIdx) ?: "unknown"
+   129→            val size = if (sizeIdx >= 0) c.getLong(sizeIdx) else 0L
+   130→            val originalPath = if (pathIdx >= 0) c.getString(pathIdx) ?: "" else ""
+   131→            val id = System.currentTimeMillis().toString()
+   132→            val vaultDir = getVaultDir(context, type)
+   133→            vaultDir.mkdirs()
+   134→            val destFile = File(vaultDir, "$id-$name")
+   135→            context.contentResolver.openInputStream(uri)?.use { input ->
+   136→                destFile.outputStream().use { output -> input.copyTo(output) }
+   137→            }
+   138→            runCatching { context.contentResolver.delete(uri, null, null) }.onFailure { e ->
+   139→            android.util.Log.w("PrivacyFolder", "delete failed", e)
+   140→        }
+   141→            val vaultFile = VaultFile(id, name, originalPath, type, size, destFile.absolutePath)
+   142→            val existing = getVaultFiles(context, type).toMutableList()
+   143→            existing.add(vaultFile)
+   144→            saveVaultFileMeta(context, type, existing)
+   145→            vaultFile
+   146→        }
+   147→    }.getOrNull()
+   148→}
+   149→
+   150→fun restoreFromVault(context: Context, vaultFile: VaultFile) {
+   151→    runCatching {
+   152→        val srcFile = File(vaultFile.vaultPath)
+   153→        if (!srcFile.exists()) return
+   154→
+   155→        // Detect MIME from extension for correct gallery categorisation
+   156→        val ext = vaultFile.name.substringAfterLast('.', "").lowercase()
+   157→        val mimeType = android.webkit.MimeTypeMap.getSingleton()
+   158→            .getMimeTypeFromExtension(ext)
+   159→            ?: if (vaultFile.type == "video") "video/mp4" else "audio/mpeg"
+   160→
+   161→        val mimeBase = if (vaultFile.type == "video")
+   162→            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+   163→        else
+   164→            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+   165→
+   166→        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+   167→            // API 29+: use IS_PENDING + RELATIVE_PATH so the file shows in gallery immediately
+   168→            val relPath = if (vaultFile.type == "video")
+   169→                android.os.Environment.DIRECTORY_MOVIES
+   170→            else
+   171→                android.os.Environment.DIRECTORY_MUSIC
+   172→
+   173→            val values = android.content.ContentValues().apply {
+   174→                put(MediaStore.MediaColumns.DISPLAY_NAME, vaultFile.name)
+   175→                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+   176→                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+   177→                put(MediaStore.MediaColumns.IS_PENDING, 1)
+   178→            }
+   179→            val uri = context.contentResolver.insert(mimeBase, values) ?: return
+   180→            context.contentResolver.openOutputStream(uri)?.use { out ->
+   181→                srcFile.inputStream().use { input -> input.copyTo(out) }
+   182→            }
+   183→            // Clear IS_PENDING so the file becomes visible in gallery
+   184→            val updateValues = android.content.ContentValues().apply {
+   185→                put(MediaStore.MediaColumns.IS_PENDING, 0)
+   186→            }
+   187→            context.contentResolver.update(uri, updateValues, null, null)
+   188→        } else {
+   189→            // Pre-Q: write to public directory + trigger MediaScanner explicitly
+   190→            val dir = if (vaultFile.type == "video")
+   191→                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_MOVIES)
+   192→            else
+   193→                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_MUSIC)
+   194→            dir.mkdirs()
+   195→            val destFile = File(dir, vaultFile.name)
+   196→            srcFile.copyTo(destFile, overwrite = true)
+   197→
+   198→            // URGENT FIX: force MediaScanner so gallery picks up the file immediately
+   199→            android.media.MediaScannerConnection.scanFile(
+   200→                context,
+   201→                arrayOf(destFile.absolutePath),
+   202→                arrayOf(mimeType),
+   203→            ) { _, _ -> /* scan complete */ }
+   204→        }
+   205→
+   206→        srcFile.delete()
+   207→        val remaining = getVaultFiles(context, vaultFile.type).filter { it.id != vaultFile.id }
+   208→        saveVaultFileMeta(context, vaultFile.type, remaining)
+   209→    }
+   210→}
+   211→
+   212→fun deleteFromVault(context: Context, vaultFile: VaultFile) {
+   213→    runCatching {
+   214→        File(vaultFile.vaultPath).delete()
+   215→        val remaining = getVaultFiles(context, vaultFile.type).filter { it.id != vaultFile.id }
+   216→        saveVaultFileMeta(context, vaultFile.type, remaining)
+   217→    }
+   218→}
+   219→
+   220→fun playVaultFile(context: Context, vaultFile: VaultFile, mimeType: String) {
+   221→    runCatching {
+   222→        val file = File(vaultFile.vaultPath)
+   223→        val authority = context.packageName + ".fileprovider"
+   224→        val uri = FileProvider.getUriForFile(context, authority, file)
+   225→        val intent = if (vaultFile.type == "video") {
+   226→            Intent(context, dev.anilbeesetti.nextplayer.feature.player.PlayerActivity::class.java).apply {
+   227→                data = uri
+   228→                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+   229→                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+   230→            }
+   231→        } else {
+   232→            Intent(context, dev.anilbeesetti.nextplayer.feature.player.AudioPlayerActivity::class.java).apply {
+   233→                data = uri
+   234→                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+   235→                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+   236→                putExtra("title", vaultFile.name)
+   237→            }
+   238→        }
+   239→        context.startActivity(intent)
+   240→    }.onFailure {
+   241→        android.widget.Toast.makeText(context, "Cannot play: ${it.message}", android.widget.Toast.LENGTH_SHORT).show()
+   242→    }
+   243→}
+   244→
+   245→// ─── Main Screen ──────────────────────────────────────────────────────────────
+   246→@OptIn(ExperimentalMaterial3Api::class)
+   247→@Composable
+   248→fun PrivacyFolderScreen(
+   249→    modifier: Modifier = Modifier,
+   250→    onNavigateUp: () -> Unit,
+   251→) {
+   252→    val context = LocalContext.current
+   253→    var screenState by remember { mutableStateOf<PrivacyFolderState>(PrivacyFolderState.Loading) }
+   254→
+   255→    LaunchedEffect(Unit) {
+   256→        screenState = if (isVaultSetup(context)) {
+   257→            val biometricEnabled = getVaultPrefs(context).getBoolean(KEY_BIOMETRIC_ENABLED, false)
+   258→            PrivacyFolderState.Login(biometricEnabled)
+   259→        } else {
+   260→            PrivacyFolderState.Setup
+   261→        }
+   262→    }
+   263→
+   264→    when (val state = screenState) {
+   265→        is PrivacyFolderState.Loading -> {
+   266→            Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+   267→                CircularProgressIndicator()
+   268→            }
+   269→        }
+   270→        is PrivacyFolderState.Setup -> {
+   271→            SetupScreen(
+   272→                modifier = modifier,
+   273→                onNavigateUp = onNavigateUp,
+   274→                onSetupComplete = { screenState = PrivacyFolderState.Unlocked },
+   275→            )
+   276→        }
+   277→        is PrivacyFolderState.Login -> {
+   278→            LoginScreen(
+   279→                modifier = modifier,
+   280→                onNavigateUp = onNavigateUp,
+   281→                biometricEnabled = state.biometricEnabled,
+   282→                onLoginSuccess = { screenState = PrivacyFolderState.Unlocked },
+   283→            )
+   284→        }
+   285→        is PrivacyFolderState.Unlocked -> {
+   286→            VaultContentScreen(
+   287→                modifier = modifier,
+   288→                onNavigateUp = onNavigateUp,
+   289→            )
+   290→        }
+   291→    }
+   292→}
+   293→
+   294→sealed class PrivacyFolderState {
+   295→    object Loading : PrivacyFolderState()
+   296→    object Setup : PrivacyFolderState()
+   297→    data class Login(val biometricEnabled: Boolean) : PrivacyFolderState()
+   298→    object Unlocked : PrivacyFolderState()
+   299→}
+   300→
+   301→// ─── Setup Screen ─────────────────────────────────────────────────────────────
+   302→@OptIn(ExperimentalMaterial3Api::class)
+   303→@Composable
+   304→fun SetupScreen(
+   305→    modifier: Modifier = Modifier,
+   306→    onNavigateUp: () -> Unit,
+   307→    onSetupComplete: () -> Unit,
+   308→) {
+   309→    val context = LocalContext.current
+   310→    var step by remember { mutableIntStateOf(0) }
+   311→    var selectedQuestion by remember { mutableStateOf(SECURITY_QUESTIONS[0]) }
+   312→    var securityAnswer by remember { mutableStateOf("") }
+   313→    var password by remember { mutableStateOf("") }
+   314→    var confirmPassword by remember { mutableStateOf("") }
+   315→    var errorMsg by remember { mutableStateOf("") }
+   316→    var showQuestionMenu by remember { mutableStateOf(false) }
+   317→
+   318→    Column(modifier = modifier.fillMaxSize()) {
+   319→        TopAppBar(
+   320→            title = { Text("Setup Privacy Folder") },
+   321→            navigationIcon = {
+   322→                IconButton(onClick = onNavigateUp) {
+   323→                    Icon(NextIcons.ArrowBack, contentDescription = "Back")
+   324→                }
+   325→            },
+   326→        )
+   327→        Column(
+   328→            modifier = Modifier
+   329→                .fillMaxSize()
+   330→                .padding(24.dp),
+   331→            verticalArrangement = Arrangement.spacedBy(16.dp),
+   332→        ) {
+   333→            LinearProgressIndicator(
+   334→                progress = { (step + 1) / 2f },
+   335→                modifier = Modifier.fillMaxWidth(),
+   336→            )
+   337→            when (step) {
+   338→                0 -> {
+   339→                    Text("Security Question", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+   340→                    Text("This will help you recover your password if forgotten.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+   341→                    Spacer(modifier = Modifier.height(8.dp))
+   342→                    Box {
+   343→                        OutlinedButton(
+   344→                            onClick = { showQuestionMenu = true },
+   345→                            modifier = Modifier.fillMaxWidth(),
+   346→                        ) {
+   347→                            Text(selectedQuestion, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+   348→                            Icon(NextIcons.ChevronRight, contentDescription = null)
+   349→                        }
+   350→                        DropdownMenu(expanded = showQuestionMenu, onDismissRequest = { showQuestionMenu = false }) {
+   351→                            SECURITY_QUESTIONS.forEach { q ->
+   352→                                DropdownMenuItem(
+   353→                                    text = { Text(q) },
+   354→                                    onClick = { selectedQuestion = q; showQuestionMenu = false },
+   355→                                )
+   356→                            }
+   357→                        }
+   358→                    }
+   359→                    OutlinedTextField(
+   360→                        value = securityAnswer,
+   361→                        onValueChange = { securityAnswer = it; errorMsg = "" },
+   362→                        label = { Text("Your Answer") },
+   363→                        modifier = Modifier.fillMaxWidth(),
+   364→                        singleLine = true,
+   365→                    )
+   366→                    if (errorMsg.isNotEmpty()) Text(errorMsg, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+   367→                    Button(
+   368→                        onClick = {
+   369→                            if (securityAnswer.isBlank()) { errorMsg = "Please provide an answer."; return@Button }
+   370→                            step = 1
+   371→                        },
+   372→                        modifier = Modifier.fillMaxWidth(),
+   373→                    ) { Text("Next") }
+   374→                }
+   375→                1 -> {
+   376→                    Text("Create Password", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+   377→                    Text("Set a password to protect your private files.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+   378→                    Spacer(modifier = Modifier.height(8.dp))
+   379→                    OutlinedTextField(
+   380→                        value = password,
+   381→                        onValueChange = { password = it; errorMsg = "" },
+   382→                        label = { Text("Password (min 4 characters)") },
+   383→                        visualTransformation = PasswordVisualTransformation(),
+   384→                        modifier = Modifier.fillMaxWidth(),
+   385→                        singleLine = true,
+   386→                    )
+   387→                    OutlinedTextField(
+   388→                        value = confirmPassword,
+   389→                        onValueChange = { confirmPassword = it; errorMsg = "" },
+   390→                        label = { Text("Confirm Password") },
+   391→                        visualTransformation = PasswordVisualTransformation(),
+   392→                        modifier = Modifier.fillMaxWidth(),
+   393→                        singleLine = true,
+   394→                    )
+   395→                    if (errorMsg.isNotEmpty()) Text(errorMsg, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+   396→                    Button(
+   397→                        onClick = {
+   398→                            when {
+   399→                                password.length < 4 -> errorMsg = "Password must be at least 4 characters."
+   400→                                password != confirmPassword -> errorMsg = "Passwords do not match."
+   401→                                else -> {
+   402→                                    setupVault(context, password, selectedQuestion, securityAnswer)
+   403→                                    onSetupComplete()
+   404→                                }
+   405→                            }
+   406→                        },
+   407→                        modifier = Modifier.fillMaxWidth(),
+   408→                    ) { Text("Create Privacy Folder") }
+   409→                    OutlinedButton(
+   410→                        onClick = { step = 0 },
+   411→                        modifier = Modifier.fillMaxWidth(),
+   412→                    ) { Text("Back") }
+   413→                }
+   414→            }
+   415→        }
+   416→    }
+   417→}
+   418→
+   419→// ─── Login Screen ─────────────────────────────────────────────────────────────
+   420→@OptIn(ExperimentalMaterial3Api::class)
+   421→@Composable
+   422→fun LoginScreen(
+   423→    modifier: Modifier = Modifier,
+   424→    onNavigateUp: () -> Unit,
+   425→    biometricEnabled: Boolean,
+   426→    onLoginSuccess: () -> Unit,
+   427→) {
+   428→    val context = LocalContext.current
+   429→    var password by remember { mutableStateOf("") }
+   430→    var errorMsg by remember { mutableStateOf("") }
+   431→    var showForgotDialog by remember { mutableStateOf(false) }
+   432→    var forgotAnswer by remember { mutableStateOf("") }
+   433→    var forgotNewPassword by remember { mutableStateOf("") }
+   434→    var forgotError by remember { mutableStateOf("") }
+   435→
+   436→    val activity = context as? FragmentActivity
+   437→
+   438→    fun launchBiometric() {
+   439→        activity ?: return
+   440→        val executor = ContextCompat.getMainExecutor(context)
+   441→        val biometricPrompt = BiometricPrompt(activity, executor, object : BiometricPrompt.AuthenticationCallback() {
+   442→            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+   443→                onLoginSuccess()
+   444→            }
+   445→            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+   446→                if (errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON && errorCode != BiometricPrompt.ERROR_USER_CANCELED) {
+   447→                    errorMsg = errString.toString()
+   448→                }
+   449→            }
+   450→            override fun onAuthenticationFailed() {
+   451→                errorMsg = "Authentication failed. Try again."
+   452→            }
+   453→        })
+   454→        val promptInfo = BiometricPrompt.PromptInfo.Builder()
+   455→            .setTitle("Privacy Folder")
+   456→            .setSubtitle("Authenticate to unlock")
+   457→            .setAllowedAuthenticators(
+   458→                BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+   459→            )
+   460→            .build()
+   461→        biometricPrompt.authenticate(promptInfo)
+   462→    }
+   463→
+   464→    LaunchedEffect(biometricEnabled) {
+   465→        if (biometricEnabled) launchBiometric()
+   466→    }
+   467→
+   468→    Column(modifier = modifier.fillMaxSize()) {
+   469→        TopAppBar(
+   470→            title = { Text("Privacy Folder") },
+   471→            navigationIcon = {
+   472→                IconButton(onClick = onNavigateUp) {
+   473→                    Icon(NextIcons.ArrowBack, contentDescription = "Back")
+   474→                }
+   475→            },
+   476→        )
+   477→        Column(
+   478→            modifier = Modifier
+   479→                .fillMaxSize()
+   480→                .padding(32.dp),
+   481→            verticalArrangement = Arrangement.Center,
+   482→            horizontalAlignment = Alignment.CenterHorizontally,
+   483→        ) {
+   484→            Icon(NextIcons.Lock, contentDescription = null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
+   485→            Spacer(modifier = Modifier.height(24.dp))
+   486→            Text("Enter Password", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+   487→            Spacer(modifier = Modifier.height(24.dp))
+   488→            OutlinedTextField(
+   489→                value = password,
+   490→                onValueChange = { password = it; errorMsg = "" },
+   491→                label = { Text("Password") },
+   492→                visualTransformation = PasswordVisualTransformation(),
+   493→                modifier = Modifier.fillMaxWidth(),
+   494→                singleLine = true,
+   495→                isError = errorMsg.isNotEmpty(),
+   496→            )
+   497→            if (errorMsg.isNotEmpty()) {
+   498→                Text(errorMsg, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+   499→            }
+   500→            Spacer(modifier = Modifier.height(16.dp))
+   501→            Button(
+   502→                onClick = {
+   503→                    if (verifyVaultPassword(context, password)) onLoginSuccess()
+   504→                    else errorMsg = "Incorrect password. Try again."
+   505→                },
+   506→                modifier = Modifier.fillMaxWidth(),
+   507→            ) { Text("Unlock") }
+   508→            Spacer(modifier = Modifier.height(8.dp))
+   509→            if (biometricEnabled) {
+   510→                OutlinedButton(
+   511→                    onClick = { launchBiometric() },
+   512→                    modifier = Modifier.fillMaxWidth(),
+   513→                ) {
+   514→                    Icon(NextIcons.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+   515→                    Spacer(modifier = Modifier.width(8.dp))
+   516→                    Text("Use Fingerprint / Device PIN")
+   517→                }
+   518→                Spacer(modifier = Modifier.height(8.dp))
+   519→            }
+   520→            TextButton(onClick = { showForgotDialog = true }) {
+   521→                Text("Forgot Password?")
+   522→            }
+   523→        }
+   524→    }
+   525→
+   526→    if (showForgotDialog) {
+   527→        val prefs = getVaultPrefs(context)
+   528→        val question = prefs.getString(KEY_SECURITY_Q, "") ?: ""
+   529→        AlertDialog(
+   530→            onDismissRequest = { showForgotDialog = false; forgotAnswer = ""; forgotNewPassword = ""; forgotError = "" },
+   531→            title = { Text("Reset Password") },
+   532→            text = {
+   533→                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+   534→                    Text(question, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+   535→                    OutlinedTextField(
+   536→                        value = forgotAnswer,
+   537→                        onValueChange = { forgotAnswer = it; forgotError = "" },
+   538→                        label = { Text("Your Answer") },
+   539→                        singleLine = true,
+   540→                        modifier = Modifier.fillMaxWidth(),
+   541→                    )
+   542→                    OutlinedTextField(
+   543→                        value = forgotNewPassword,
+   544→                        onValueChange = { forgotNewPassword = it; forgotError = "" },
+   545→                        label = { Text("New Password") },
+   546→                        visualTransformation = PasswordVisualTransformation(),
+   547→                        singleLine = true,
+   548→                        modifier = Modifier.fillMaxWidth(),
+   549→                    )
+   550→                    if (forgotError.isNotEmpty()) Text(forgotError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+   551→                }
+   552→            },
+   553→            confirmButton = {
+   554→                TextButton(onClick = {
+   555→                    val storedAnswerHash = prefs.getString(KEY_SECURITY_A_HASH, "")
+   556→                    when {
+   557→                        sha256(forgotAnswer.lowercase().trim()) != storedAnswerHash -> forgotError = "Incorrect answer."
+   558→                        forgotNewPassword.length < 4 -> forgotError = "Password too short."
+   559→                        else -> {
+   560→                            prefs.edit().putString(KEY_PASSWORD_HASH, sha256(forgotNewPassword)).apply()
+   561→                            showForgotDialog = false
+   562→                        }
+   563→                    }
+   564→                }) { Text("Reset") }
+   565→            },
+   566→            dismissButton = { TextButton(onClick = { showForgotDialog = false }) { Text("Cancel") } },
+   567→        )
+   568→    }
+   569→}
+   570→
+   571→// ─── Vault Content Screen ─────────────────────────────────────────────────────
+   572→@OptIn(ExperimentalMaterial3Api::class)
+   573→@Composable
+   574→fun VaultContentScreen(
+   575→    modifier: Modifier = Modifier,
+   576→    onNavigateUp: () -> Unit,
+   577→) {
+   578→    val context = LocalContext.current
+   579→    var selectedTab by remember { mutableIntStateOf(0) }
+   580→    val tabs = listOf("Videos", "Music")
+   581→    var videoFiles by remember { mutableStateOf(getVaultFiles(context, "videos")) }
+   582→    var musicFiles by remember { mutableStateOf(getVaultFiles(context, "music")) }
+   583→    var showAddMenu by remember { mutableStateOf(false) }
+   584→    var showVideoPicker by remember { mutableStateOf(false) }
+   585→    var showMusicPicker by remember { mutableStateOf(false) }
+   586→    val scope = rememberCoroutineScope()
+   587→
+   588→    if (showVideoPicker) {
+   589→        MediaStorePickerDialog(
+   590→            mediaType = "video",
+   591→            title = "Select Videos",
+   592→            onDismiss = { showVideoPicker = false },
+   593→            onConfirm = { uris ->
+   594→                showVideoPicker = false
+   595→                uris.forEach { uri ->
+   596→                    scope.launch(Dispatchers.IO) {
+   597→                        moveToVault(context, uri, "videos")
+   598→                        withContext(Dispatchers.Main) { videoFiles = getVaultFiles(context, "videos") }
+   599→                    }
+   600→                }
+   601→            },
+   602→        )
+   603→    }
+   604→
+   605→    if (showMusicPicker) {
+   606→        MediaStorePickerDialog(
+   607→            mediaType = "audio",
+   608→            title = "Select Music",
+   609→            onDismiss = { showMusicPicker = false },
+   610→            onConfirm = { uris ->
+   611→                showMusicPicker = false
+   612→                uris.forEach { uri ->
+   613→                    scope.launch(Dispatchers.IO) {
+   614→                        moveToVault(context, uri, "music")
+   615→                        withContext(Dispatchers.Main) { musicFiles = getVaultFiles(context, "music") }
+   616→                    }
+   617→                }
+   618→            },
+   619→        )
+   620→    }
+   621→
+   622→    Column(modifier = modifier.fillMaxSize()) {
+   623→        TopAppBar(
+   624→            title = { Text("Privacy Folder") },
+   625→            navigationIcon = {
+   626→                IconButton(onClick = onNavigateUp) {
+   627→                    Icon(NextIcons.ArrowBack, contentDescription = "Back")
+   628→                }
+   629→            },
+   630→            actions = {
+   631→                Box {
+   632→                    IconButton(onClick = { showAddMenu = true }) {
+   633→                        Icon(painter = painterResource(coreUiR.drawable.ic_add), contentDescription = "Add files")
+   634→                    }
+   635→                    DropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }) {
+   636→                        DropdownMenuItem(
+   637→                            text = { Text("Add Videos") },
+   638→                            leadingIcon = { Icon(NextIcons.Video, contentDescription = null) },
+   639→                            onClick = { showAddMenu = false; showVideoPicker = true },
+   640→                        )
+   641→                        DropdownMenuItem(
+   642→                            text = { Text("Add Music") },
+   643→                            leadingIcon = { Icon(NextIcons.Audio, contentDescription = null) },
+   644→                            onClick = { showAddMenu = false; showMusicPicker = true },
+   645→                        )
+   646→                    }
+   647→                }
+   648→            },
+   649→        )
+   650→        TabRow(selectedTabIndex = selectedTab) {
+   651→            tabs.forEachIndexed { index, title ->
+   652→                Tab(
+   653→                    selected = selectedTab == index,
+   654→                    onClick = { selectedTab = index },
+   655→                    text = { Text(title) },
+   656→                )
+   657→            }
+   658→        }
+   659→        when (selectedTab) {
+   660→            0 -> VaultFileList(
+   661→                files = videoFiles,
+   662→                emptyText = "No private videos.\nTap + to add videos.",
+   663→                onRestore = { f ->
+   664→                    scope.launch(Dispatchers.IO) {
+   665→                        restoreFromVault(context, f)
+   666→                        withContext(Dispatchers.Main) { videoFiles = getVaultFiles(context, "videos") }
+   667→                    }
+   668→                },
+   669→                onDelete = { f ->
+   670→                    scope.launch(Dispatchers.IO) {
+   671→                        deleteFromVault(context, f)
+   672→                        withContext(Dispatchers.Main) { videoFiles = getVaultFiles(context, "videos") }
+   673→                    }
+   674→                },
+   675→                onPlay = { f -> playVaultFile(context, f, "video/*") },
+   676→            )
+   677→            1 -> VaultFileList(
+   678→                files = musicFiles,
+   679→                emptyText = "No private music.\nTap + to add music.",
+   680→                onRestore = { f ->
+   681→                    scope.launch(Dispatchers.IO) {
+   682→                        restoreFromVault(context, f)
+   683→                        withContext(Dispatchers.Main) { musicFiles = getVaultFiles(context, "music") }
+   684→                    }
+   685→                },
+   686→                onDelete = { f ->
+   687→                    scope.launch(Dispatchers.IO) {
+   688→                        deleteFromVault(context, f)
+   689→                        withContext(Dispatchers.Main) { musicFiles = getVaultFiles(context, "music") }
+   690→                    }
+   691→                },
+   692→                onPlay = { f -> playVaultFile(context, f, "audio/*") },
+   693→            )
+   694→        }
+   695→    }
+   696→}
+   697→
+   698→@Composable
+   699→fun VaultFileList(
+   700→    files: List<VaultFile>,
+   701→    emptyText: String,
+   702→    onRestore: (VaultFile) -> Unit,
+   703→    onDelete: (VaultFile) -> Unit,
+   704→    onPlay: (VaultFile) -> Unit = {},
+   705→) {
+   706→    if (files.isEmpty()) {
+   707→        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+   708→            Text(emptyText, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+   709→        }
+   710→        return
+   711→    }
+   712→    LazyColumn(
+   713→        contentPadding = PaddingValues(16.dp),
+   714→        verticalArrangement = Arrangement.spacedBy(8.dp),
+   715→        modifier = Modifier.fillMaxSize(),
+   716→    ) {
+   717→        items(files, key = { it.id }) { file ->
+   718→            VaultFileItem(file = file, onRestore = { onRestore(file) }, onDelete = { onDelete(file) }, onPlay = { onPlay(file) })
+   719→        }
+   720→    }
+   721→}
+   722→
+   723→@Composable
+   724→fun VaultFileItem(
+   725→    file: VaultFile,
+   726→    onRestore: () -> Unit,
+   727→    onDelete: () -> Unit,
+   728→    onPlay: () -> Unit = {},
+   729→) {
+   730→    var showMenu by remember { mutableStateOf(false) }
+   731→    var showDeleteConfirm by remember { mutableStateOf(false) }
+   732→
+   733→    Card(
+   734→        modifier = Modifier.fillMaxWidth(),
+   735→        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+   736→    ) {
+   737→        Row(
+   738→            modifier = Modifier
+   739→                .fillMaxWidth()
+   740→                .padding(12.dp),
+   741→            verticalAlignment = Alignment.CenterVertically,
+   742→        ) {
+   743→            Surface(
+   744→                shape = MaterialTheme.shapes.small,
+   745→                color = MaterialTheme.colorScheme.primaryContainer,
+   746→                modifier = Modifier.size(40.dp),
+   747→            ) {
+   748→                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+   749→                    Icon(
+   750→                        imageVector = if (file.type == "video") NextIcons.Video else NextIcons.Audio,
+   751→                        contentDescription = null,
+   752→                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+   753→                        modifier = Modifier.size(20.dp),
+   754→                    )
+   755→                }
+   756→            }
+   757→            Spacer(modifier = Modifier.width(12.dp))
+   758→            Column(modifier = Modifier.weight(1f)) {
+   759→                Text(file.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+   760→                Text(
+   761→                    formatFileSize(file.size),
+   762→                    style = MaterialTheme.typography.bodySmall,
+   763→                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+   764→                )
+   765→            }
+   766→            Box {
+   767→                IconButton(onClick = { showMenu = true }) {
+   768→                    Icon(NextIcons.MoreVert, contentDescription = "Options")
+   769→                }
+   770→                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+   771→                    DropdownMenuItem(
+   772→                        text = { Text("Play") },
+   773→                        leadingIcon = { Icon(NextIcons.Play, contentDescription = null) },
+   774→                        onClick = { showMenu = false; onPlay() },
+   775→                    )
+   776→                    DropdownMenuItem(
+   777→                        text = { Text("Restore to Gallery") },
+   778→                        leadingIcon = { Icon(NextIcons.LockOpen, contentDescription = null) },
+   779→                        onClick = { showMenu = false; onRestore() },
+   780→                    )
+   781→                    DropdownMenuItem(
+   782→                        text = { Text("Delete Permanently") },
+   783→                        leadingIcon = { Icon(NextIcons.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+   784→                        onClick = { showMenu = false; showDeleteConfirm = true },
+   785→                    )
+   786→                }
+   787→            }
+   788→        }
+   789→    }
+   790→
+   791→    if (showDeleteConfirm) {
+   792→        AlertDialog(
+   793→            onDismissRequest = { showDeleteConfirm = false },
+   794→            title = { Text("Delete Permanently") },
+   795→            text = { Text("\"${file.name}\" will be permanently deleted and cannot be recovered. Are you sure?") },
+   796→            confirmButton = {
+   797→                TextButton(onClick = { showDeleteConfirm = false; onDelete() }) {
+   798→                    Text("Delete", color = MaterialTheme.colorScheme.error)
+   799→                }
+   800→            },
+   801→            dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") } },
+   802→        )
+   803→    }
+   804→}
+   805→
+   806→// ─── Custom MediaStore Picker Dialog ──────────────────────────────────────────
+   807→
+   808→private data class MediaStoreItem(val id: Long, val uri: Uri, val displayName: String, val sizeMb: String)
+   809→
+   810→@Composable
+   811→fun MediaStorePickerDialog(
+   812→    mediaType: String,
+   813→    title: String,
+   814→    onDismiss: () -> Unit,
+   815→    onConfirm: (List<Uri>) -> Unit,
+   816→) {
+   817→    val context = LocalContext.current
+   818→    var mediaItems by remember { mutableStateOf<List<MediaStoreItem>>(emptyList()) }
+   819→    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+   820→    var isLoading by remember { mutableStateOf(true) }
+   821→
+   822→    LaunchedEffect(mediaType) {
+   823→        isLoading = true
+   824→        mediaItems = queryMediaStoreItems(context, mediaType)
+   825→        isLoading = false
+   826→    }
+   827→
+   828→    AlertDialog(
+   829→        onDismissRequest = onDismiss,
+   830→        title = { Text(title) },
+   831→        text = {
+   832→            if (isLoading) {
+   833→                Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+   834→                    CircularProgressIndicator()
+   835→                }
+   836→            } else if (mediaItems.isEmpty()) {
+   837→                Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+   838→                    Text("No ${if (mediaType == "video") "videos" else "music"} found on device.")
+   839→                }
+   840→            } else {
+   841→                Column {
+   842→                    Text(
+   843→                        "${selectedIds.size} of ${mediaItems.size} selected",
+   844→                        style = MaterialTheme.typography.labelSmall,
+   845→                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+   846→                        modifier = Modifier.padding(bottom = 4.dp),
+   847→                    )
+   848→                    LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
+   849→                        items(mediaItems, key = { it.id }) { item ->
+   850→                            val isSelected = item.id in selectedIds
+   851→                            Row(
+   852→                                modifier = Modifier
+   853→                                    .fillMaxWidth()
+   854→                                    .clickable {
+   855→                                        selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+   856→                                    }
+   857→                                    .padding(vertical = 6.dp, horizontal = 4.dp),
+   858→                                verticalAlignment = Alignment.CenterVertically,
+   859→                            ) {
+   860→                                Checkbox(
+   861→                                    checked = isSelected,
+   862→                                    onCheckedChange = { checked ->
+   863→                                        selectedIds = if (checked) selectedIds + item.id else selectedIds - item.id
+   864→                                    },
+   865→                                )
+   866→                                Spacer(modifier = Modifier.width(8.dp))
+   867→                                Column(modifier = Modifier.weight(1f)) {
+   868→                                    Text(
+   869→                                        item.displayName,
+   870→                                        maxLines = 1,
+   871→                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+   872→                                        style = MaterialTheme.typography.bodyMedium,
+   873→                                    )
+   874→                                    Text(
+   875→                                        item.sizeMb,
+   876→                                        style = MaterialTheme.typography.bodySmall,
+   877→                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+   878→                                    )
+   879→                                }
+   880→                            }
+   881→                            HorizontalDivider()
+   882→                        }
+   883→                    }
+   884→                }
+   885→            }
+   886→        },
+   887→        confirmButton = {
+   888→            TextButton(
+   889→                onClick = {
+   890→                    val uris = mediaItems.filter { it.id in selectedIds }.map { it.uri }
+   891→                    onConfirm(uris)
+   892→                },
+   893→                enabled = selectedIds.isNotEmpty(),
+   894→            ) { Text("Add (${selectedIds.size})") }
+   895→        },
+   896→        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+   897→    )
+   898→}
+   899→
+   900→private fun queryMediaStoreItems(context: Context, mediaType: String): List<MediaStoreItem> {
+   901→    val collection = when (mediaType) {
+   902→        "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+   903→        else -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+   904→    }
+   905→    val projection = arrayOf(
+   906→        MediaStore.MediaColumns._ID,
+   907→        MediaStore.MediaColumns.DISPLAY_NAME,
+   908→        MediaStore.MediaColumns.SIZE,
+   909→    )
+   910→    val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+   911→    val result = mutableListOf<MediaStoreItem>()
+   912→    context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+   913→        val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+   914→        val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+   915→        val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+   916→        while (cursor.moveToNext()) {
+   917→            val id = cursor.getLong(idCol)
+   918→            val name = cursor.getString(nameCol) ?: "Unknown"
+   919→            val size = cursor.getLong(sizeCol)
+   920→            val uri = ContentUris.withAppendedId(collection, id)
+   921→            val sizeMb = if (size > 0) "%.1f MB".format(size / 1_048_576.0) else ""
+   922→            result.add(MediaStoreItem(id, uri, name, sizeMb))
+   923→        }
+   924→    }
+   925→    return result
+   926→}
+   927→

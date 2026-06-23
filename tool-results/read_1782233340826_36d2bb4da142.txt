@@ -1,0 +1,827 @@
+     1→package dev.anilbeesetti.nextplayer.feature.player
+     2→
+     3→import android.content.Context
+     4→import android.graphics.Bitmap
+     5→import android.graphics.BitmapFactory
+     6→import android.media.MediaMetadataRetriever
+     7→import android.media.audiofx.Visualizer
+     8→import android.net.Uri
+     9→import androidx.compose.animation.core.RepeatMode
+    10→import androidx.compose.animation.core.animateFloat
+    11→import androidx.compose.animation.core.infiniteRepeatable
+    12→import androidx.compose.animation.core.rememberInfiniteTransition
+    13→import androidx.compose.animation.core.tween
+    14→import androidx.compose.foundation.Canvas
+    15→import androidx.compose.foundation.Image
+    16→import androidx.compose.foundation.background
+    17→import androidx.compose.foundation.clickable
+    18→import androidx.compose.foundation.layout.Arrangement
+    19→import androidx.compose.foundation.layout.Box
+    20→import androidx.compose.foundation.layout.Column
+    21→import androidx.compose.foundation.layout.Row
+    22→import androidx.compose.foundation.layout.Spacer
+    23→import androidx.compose.foundation.layout.aspectRatio
+    24→import androidx.compose.foundation.layout.fillMaxSize
+    25→import androidx.compose.foundation.layout.fillMaxWidth
+    26→import androidx.compose.foundation.layout.height
+    27→import androidx.compose.foundation.layout.padding
+    28→import androidx.compose.foundation.layout.size
+    29→import androidx.compose.foundation.layout.width
+    30→import androidx.compose.foundation.lazy.LazyColumn
+    31→import androidx.compose.foundation.lazy.itemsIndexed
+    32→import androidx.compose.foundation.lazy.rememberLazyListState
+    33→import androidx.compose.foundation.shape.CircleShape
+    34→import androidx.compose.foundation.shape.RoundedCornerShape
+    35→import androidx.compose.material3.AlertDialog
+    36→import androidx.compose.material3.Button
+    37→import androidx.compose.material3.CircularProgressIndicator
+    38→import androidx.compose.material3.ExperimentalMaterial3Api
+    39→import androidx.compose.material3.Icon
+    40→import androidx.compose.material3.IconButton
+    41→import androidx.compose.material3.MaterialTheme
+    42→import androidx.compose.material3.ModalBottomSheet
+    43→import androidx.compose.material3.Slider
+    44→import androidx.compose.material3.SliderDefaults
+    45→import androidx.compose.material3.Surface
+    46→import androidx.compose.material3.Switch
+    47→import androidx.compose.material3.Text
+    48→import androidx.compose.material3.TextButton
+    49→import androidx.compose.material3.rememberModalBottomSheetState
+    50→import androidx.compose.runtime.Composable
+    51→import androidx.compose.runtime.DisposableEffect
+    52→import androidx.compose.runtime.LaunchedEffect
+    53→import androidx.compose.runtime.getValue
+    54→import androidx.compose.runtime.mutableFloatStateOf
+    55→import androidx.compose.runtime.mutableLongStateOf
+    56→import androidx.compose.runtime.mutableStateOf
+    57→import androidx.compose.runtime.remember
+    58→import androidx.compose.runtime.setValue
+    59→import androidx.compose.ui.Alignment
+    60→import androidx.compose.ui.Modifier
+    61→import androidx.compose.ui.draw.clip
+    62→import androidx.compose.ui.draw.rotate
+    63→import androidx.compose.ui.geometry.Offset
+    64→import androidx.compose.ui.graphics.Brush
+    65→import androidx.compose.ui.graphics.Color
+    66→import androidx.compose.ui.graphics.asImageBitmap
+    67→import androidx.compose.ui.graphics.drawscope.DrawScope
+    68→import androidx.compose.ui.graphics.vector.ImageVector
+    69→import androidx.compose.ui.layout.ContentScale
+    70→import androidx.compose.ui.platform.LocalContext
+    71→import androidx.compose.ui.res.painterResource
+    72→import androidx.compose.ui.res.vectorResource
+    73→import androidx.compose.ui.text.font.FontWeight
+    74→import androidx.compose.ui.text.style.TextAlign
+    75→import androidx.compose.ui.text.style.TextOverflow
+    76→import androidx.compose.ui.unit.dp
+    77→import androidx.compose.ui.unit.sp
+    78→import androidx.media3.common.Player
+    79→import dev.anilbeesetti.nextplayer.core.ui.R as coreUiR
+    80→import dev.anilbeesetti.nextplayer.core.ui.designsystem.NextIcons
+    81→import dev.anilbeesetti.nextplayer.feature.player.state.AudioEqualizerState
+    82→import dev.anilbeesetti.nextplayer.feature.player.state.rememberAudioEqualizerState
+    83→import kotlinx.coroutines.Dispatchers
+    84→import kotlinx.coroutines.delay
+    85→import kotlinx.coroutines.isActive
+    86→import kotlinx.coroutines.withContext
+    87→
+    88→// ── Album art helper ─────────────────────────────────────────────────────────
+    89→private fun extractAlbumArt(context: Context, uri: Uri): Bitmap? {
+    90→    return runCatching {
+    91→        val retriever = MediaMetadataRetriever()
+    92→        retriever.setDataSource(context, uri)
+    93→        val bytes = retriever.embeddedPicture
+    94→        retriever.release()
+    95→        if (bytes != null) BitmapFactory.decodeByteArray(bytes, 0, bytes.size) else null
+    96→    }.getOrNull()
+    97→}
+    98→
+    99→private fun formatDurationMs(ms: Long): String {
+   100→    val secs = ms / 1000
+   101→    val h = secs / 3600
+   102→    val m = (secs % 3600) / 60
+   103→    val s = secs % 60
+   104→    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+   105→}
+   106→
+   107→// ── Audio Visualizer ─────────────────────────────────────────────────────────
+   108→@Composable
+   109→fun AudioVisualizerView(
+   110→    player: Player,
+   111→    modifier: Modifier = Modifier,
+   112→) {
+   113→    var visualizer by remember { mutableStateOf<Visualizer?>(null) }
+   114→    var waveData by remember { mutableStateOf(ByteArray(0)) }
+   115→    val barColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+   116→
+   117→    LaunchedEffect(player) {
+   118→        // Wait until audio session id is available
+   119→        var sessionId = 0
+   120→        while (isActive) {
+   121→            runCatching {
+   122→                val id = (player as? androidx.media3.session.MediaController)?.audioSessionId ?: 0
+   123→                if (id != 0) { sessionId = id; return@runCatching }
+   124→            }
+   125→            delay(200)
+   126→        }
+   127→        if (sessionId != 0) {
+   128→            try {
+   129→                val viz = Visualizer(sessionId)
+   130→                viz.captureSize = Visualizer.getCaptureSizeRange()[0]
+   131→                viz.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
+   132→                    override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) {
+   133→                        waveform?.let { waveData = it }
+   134→                    }
+   135→                    override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {}
+   136→                }, Visualizer.getMaxCaptureRate() / 2, true, false)
+   137→                viz.enabled = true
+   138→                visualizer = viz
+   139→            } catch (_: Exception) { }
+   140→        }
+   141→    }
+   142→
+   143→    DisposableEffect(Unit) {
+   144→        onDispose {
+   145→            runCatching { visualizer?.release() }
+   146→        }
+   147→    }
+   148→
+   149→    val data = waveData
+   150→    Canvas(modifier = modifier) {
+   151→        if (data.isEmpty()) return@Canvas
+   152→        val barWidth = size.width / data.size
+   153→        val centerY = size.height / 2f
+   154→        data.forEachIndexed { i, byte ->
+   155→            val amplitude = (byte.toFloat() / 128f) * centerY
+   156→            drawLine(
+   157→                color = barColor,
+   158→                start = Offset(i * barWidth, centerY - amplitude),
+   159→                end = Offset(i * barWidth, centerY + amplitude),
+   160→                strokeWidth = barWidth.coerceAtLeast(1f),
+   161→            )
+   162→        }
+   163→    }
+   164→}
+   165→
+   166→// ── Audio Settings Dialog ─────────────────────────────────────────────────────
+   167→@OptIn(ExperimentalMaterial3Api::class)
+   168→@Composable
+   169→fun AudioSettingsDialog(
+   170→    player: Player,
+   171→    onDismiss: () -> Unit,
+   172→) {
+   173→    val context = LocalContext.current
+   174→    val audioEqualizerState = rememberAudioEqualizerState(player)
+   175→
+   176→    // Playback Speed
+   177→    var playbackSpeed by remember { mutableFloatStateOf(player.playbackParameters.speed) }
+   178→    val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f)
+   179→
+   180→    // Skip Silence
+   181→    var skipSilence by remember { mutableStateOf(false) }
+   182→    LaunchedEffect(skipSilence) {
+   183→        runCatching {
+   184→            if (player is androidx.media3.exoplayer.ExoPlayer) {
+   185→                player.skipSilenceEnabled = skipSilence
+   186→            }
+   187→        }
+   188→    }
+   189→
+   190→    AlertDialog(
+   191→        onDismissRequest = onDismiss,
+   192→        title = { Text("Audio Settings") },
+   193→        text = {
+   194→            LazyColumn(
+   195→                verticalArrangement = Arrangement.spacedBy(16.dp),
+   196→            ) {
+   197→                // Playback Speed
+   198→                item {
+   199→                    Text("Playback Speed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+   200→                    Spacer(modifier = Modifier.height(8.dp))
+   201→                    Row(
+   202→                        modifier = Modifier.fillMaxWidth(),
+   203→                        horizontalArrangement = Arrangement.SpaceBetween,
+   204→                        verticalAlignment = Alignment.CenterVertically,
+   205→                    ) {
+   206→                        Text(
+   207→                            String.format("%.2fx", playbackSpeed),
+   208→                            style = MaterialTheme.typography.bodyLarge,
+   209→                            fontWeight = FontWeight.Bold,
+   210→                        )
+   211→                    }
+   212→                    Slider(
+   213→                        value = playbackSpeed,
+   214→                        onValueChange = { newSpeed ->
+   215→                            playbackSpeed = newSpeed
+   216→                            runCatching {
+   217→                                player.playbackParameters = androidx.media3.common.PlaybackParameters(newSpeed)
+   218→                            }
+   219→                        },
+   220→                        valueRange = 0.5f..3f,
+   221→                        steps = 10,
+   222→                        modifier = Modifier.fillMaxWidth(),
+   223→                    )
+   224→                    Row(
+   225→                        modifier = Modifier.fillMaxWidth(),
+   226→                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+   227→                    ) {
+   228→                        speeds.forEach { speed ->
+   229→                            Surface(
+   230→                                modifier = Modifier
+   231→                                    .weight(1f)
+   232→                                    .clickable {
+   233→                                        playbackSpeed = speed
+   234→                                        runCatching {
+   235→                                            player.playbackParameters = androidx.media3.common.PlaybackParameters(speed)
+   236→                                        }
+   237→                                    },
+   238→                                shape = RoundedCornerShape(4.dp),
+   239→                                color = if (playbackSpeed == speed) MaterialTheme.colorScheme.primary
+   240→                                else MaterialTheme.colorScheme.surfaceVariant,
+   241→                            ) {
+   242→                                Text(
+   243→                                    String.format("%.1fx", speed),
+   244→                                    modifier = Modifier.padding(vertical = 4.dp, horizontal = 2.dp),
+   245→                                    style = MaterialTheme.typography.labelSmall,
+   246→                                    textAlign = TextAlign.Center,
+   247→                                    color = if (playbackSpeed == speed) MaterialTheme.colorScheme.onPrimary
+   248→                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+   249→                                )
+   250→                            }
+   251→                        }
+   252→                    }
+   253→                }
+   254→
+   255→                // Skip Silence
+   256→                item {
+   257→                    Row(
+   258→                        modifier = Modifier.fillMaxWidth(),
+   259→                        horizontalArrangement = Arrangement.SpaceBetween,
+   260→                        verticalAlignment = Alignment.CenterVertically,
+   261→                    ) {
+   262→                        Column {
+   263→                            Text("Skip Silence", style = MaterialTheme.typography.bodyLarge)
+   264→                            Text("Automatically skip silent parts", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+   265→                        }
+   266→                        Switch(checked = skipSilence, onCheckedChange = { skipSilence = it })
+   267→                    }
+   268→                }
+   269→
+   270→                // Audio Equalizer
+   271→                item {
+   272→                    if (audioEqualizerState.isReady && audioEqualizerState.bandCount > 0) {
+   273→                        Text("Audio Equalizer", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+   274→                        Spacer(modifier = Modifier.height(4.dp))
+   275→                        audioEqualizerState.bandLevels.forEachIndexed { index, level ->
+   276→                            val freq = audioEqualizerState.bandFrequencies.getOrElse(index) { "" }
+   277→                            Column(modifier = Modifier.padding(vertical = 2.dp)) {
+   278→                                Row(
+   279→                                    modifier = Modifier.fillMaxWidth(),
+   280→                                    horizontalArrangement = Arrangement.SpaceBetween,
+   281→                                    verticalAlignment = Alignment.CenterVertically,
+   282→                                ) {
+   283→                                    Text(text = freq, style = MaterialTheme.typography.bodyMedium)
+   284→                                    Text(
+   285→                                        text = "${if (level >= 0) "+" else ""}${level / 100} dB",
+   286→                                        style = MaterialTheme.typography.bodySmall,
+   287→                                    )
+   288→                                }
+   289→                                Slider(
+   290→                                    value = level.toFloat(),
+   291→                                    onValueChange = { audioEqualizerState.setBandLevel(index, it.toInt()) },
+   292→                                    valueRange = audioEqualizerState.minLevel.toFloat()..audioEqualizerState.maxLevel.toFloat(),
+   293→                                    modifier = Modifier.fillMaxWidth(),
+   294→                                )
+   295→                            }
+   296→                        }
+   297→                        Row(
+   298→                            modifier = Modifier.fillMaxWidth(),
+   299→                            horizontalArrangement = Arrangement.End,
+   300→                        ) {
+   301→                            TextButton(onClick = { audioEqualizerState.resetBands() }) { Text("Reset EQ") }
+   302→                        }
+   303→                    }
+   304→                }
+   305→            }
+   306→        },
+   307→        confirmButton = {
+   308→            TextButton(onClick = onDismiss) { Text("Done") }
+   309→        },
+   310→    )
+   311→}
+   312→
+   313→// ── Queue Bottom Sheet ─────────────────────────────────────────────────────────
+   314→@OptIn(ExperimentalMaterial3Api::class)
+   315→@Composable
+   316→fun QueueBottomSheet(
+   317→    player: Player,
+   318→    onDismiss: () -> Unit,
+   319→) {
+   320→    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+   321→    val currentIndex = player.currentMediaItemIndex
+   322→    val itemCount = player.mediaItemCount
+   323→
+   324→    val items = remember(itemCount, currentIndex) {
+   325→        buildList {
+   326→            for (i in 0 until itemCount) {
+   327→                val item = player.getMediaItemAt(i)
+   328→                add(
+   329→                    QueueItem(
+   330→                        index = i,
+   331→                        title = item.mediaMetadata.title?.toString()
+   332→                            ?: item.localConfiguration?.uri?.lastPathSegment
+   333→                            ?: "Track ${i + 1}",
+   334→                        isCurrent = i == currentIndex,
+   335→                    )
+   336→                )
+   337→            }
+   338→        }
+   339→    }
+   340→
+   341→    ModalBottomSheet(
+   342→        onDismissRequest = onDismiss,
+   343→        sheetState = sheetState,
+   344→    ) {
+   345→        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+   346→            Text("Queue", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+   347→            Spacer(modifier = Modifier.height(8.dp))
+   348→            Text("${itemCount} tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+   349→            Spacer(modifier = Modifier.height(8.dp))
+   350→            LazyColumn(
+   351→                modifier = Modifier
+   352→                    .fillMaxWidth()
+   353→                    .height(400.dp),
+   354→            ) {
+   355→                itemsIndexed(items, key = { _, item -> item.index }) { _, item ->
+   356→                    Row(
+   357→                        modifier = Modifier
+   358→                            .fillMaxWidth()
+   359→                            .clickable {
+   360→                                player.seekTo(item.index, 0)
+   361→                                player.play()
+   362→                            }
+   363→                            .padding(vertical = 10.dp, horizontal = 4.dp),
+   364→                        verticalAlignment = Alignment.CenterVertically,
+   365→                    ) {
+   366→                        if (item.isCurrent) {
+   367→                            Icon(
+   368→                                painter = painterResource(coreUiR.drawable.ic_play),
+   369→                                contentDescription = null,
+   370→                                modifier = Modifier.size(20.dp),
+   371→                                tint = MaterialTheme.colorScheme.primary,
+   372→                            )
+   373→                            Spacer(modifier = Modifier.width(8.dp))
+   374→                        } else {
+   375→                            Spacer(modifier = Modifier.width(28.dp))
+   376→                        }
+   377→                        Text(
+   378→                            text = item.title,
+   379→                            style = MaterialTheme.typography.bodyMedium,
+   380→                            fontWeight = if (item.isCurrent) FontWeight.Bold else FontWeight.Normal,
+   381→                            color = if (item.isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+   382→                            maxLines = 1,
+   383→                            overflow = TextOverflow.Ellipsis,
+   384→                            modifier = Modifier.weight(1f),
+   385→                        )
+   386→                    }
+   387→                }
+   388→            }
+   389→            Spacer(modifier = Modifier.height(16.dp))
+   390→        }
+   391→    }
+   392→}
+   393→
+   394→private data class QueueItem(val index: Int, val title: String, val isCurrent: Boolean)
+   395→
+   396→// ── Dedicated Audio Player UI ────────────────────────────────────────────────
+   397→@OptIn(ExperimentalMaterial3Api::class)
+   398→@Composable
+   399→fun AudioPlayerScreen(
+   400→    player: Player?,
+   401→    title: String,
+   402→    artist: String,
+   403→    uri: Uri?,
+   404→    onBackClick: () -> Unit,
+   405→) {
+   406→    val context = LocalContext.current
+   407→
+   408→    // Show loading state if player is not yet connected
+   409→    if (player == null) {
+   410→        Box(
+   411→            modifier = Modifier
+   412→                .fillMaxSize()
+   413→                .background(
+   414→                    Brush.verticalGradient(
+   415→                        colors = listOf(
+   416→                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+   417→                            MaterialTheme.colorScheme.surface,
+   418→                        ),
+   419→                    ),
+   420→                ),
+   421→            contentAlignment = Alignment.Center,
+   422→        ) {
+   423→            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+   424→                CircularProgressIndicator(
+   425→                    modifier = Modifier.size(48.dp),
+   426→                    color = MaterialTheme.colorScheme.primary,
+   427→                )
+   428→                Spacer(modifier = Modifier.height(16.dp))
+   429→                Text(
+   430→                    "Connecting to player...",
+   431→                    style = MaterialTheme.typography.bodyLarge,
+   432→                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+   433→                )
+   434→            }
+   435→        }
+   436→        return
+   437→    }
+   438→
+   439→    // Album art
+   440→    var albumArt by remember { mutableStateOf<Bitmap?>(null) }
+   441→    LaunchedEffect(uri) {
+   442→        albumArt = if (uri != null) {
+   443→            withContext(Dispatchers.IO) { extractAlbumArt(context, uri) }
+   444→        } else null
+   445→    }
+   446→
+   447→    // Playback state
+   448→    var isPlaying by remember { mutableStateOf(player.isPlaying) }
+   449→    var position by remember { mutableLongStateOf(player.currentPosition) }
+   450→    var duration by remember { mutableLongStateOf(player.duration.coerceAtLeast(0)) }
+   451→    var isSeeking by remember { mutableStateOf(false) }
+   452→    var seekPosition by remember { mutableLongStateOf(0L) }
+   453→
+   454→    // Queue and Settings state
+   455→    var showQueue by remember { mutableStateOf(false) }
+   456→    var showSettings by remember { mutableStateOf(false) }
+   457→
+   458→    // Current track info (updates when track changes)
+   459→    var currentTitle by remember { mutableStateOf(title) }
+   460→    var currentArtist by remember { mutableStateOf(artist) }
+   461→    var currentUri by remember { mutableStateOf(uri) }
+   462→
+   463→    // Rotate album art when playing — use infinite transition only when playing
+   464→    val infiniteTransition = rememberInfiniteTransition(label = "rotation")
+   465→    val rotation by infiniteTransition.animateFloat(
+   466→        initialValue = 0f,
+   467→        targetValue = 360f,
+   468→        animationSpec = infiniteRepeatable(tween(durationMillis = 20_000), RepeatMode.Restart),
+   469→        label = "vinylRotation",
+   470→    )
+   471→    // Track the last rotation angle when pausing
+   472→    var savedRotation by remember { mutableFloatStateOf(0f) }
+   473→    val displayRotation = if (isPlaying) {
+   474→        savedRotation = rotation
+   475→        rotation
+   476→    } else {
+   477→        savedRotation
+   478→    }
+   479→
+   480→    // Poll player state every 200ms
+   481→    LaunchedEffect(player) {
+   482→        val listener = object : Player.Listener {
+   483→            override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+   484→            override fun onPlaybackStateChanged(state: Int) {
+   485→                duration = player.duration.coerceAtLeast(0)
+   486→            }
+   487→            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+   488→                mediaItem?.let {
+   489→                    currentTitle = it.mediaMetadata.title?.toString() ?: it.localConfiguration?.uri?.lastPathSegment ?: "Unknown"
+   490→                    currentArtist = it.mediaMetadata.artist?.toString() ?: "Unknown Artist"
+   491→                    currentUri = it.localConfiguration?.uri
+   492→                    // Re-extract album art for new track
+   493→                    val newUri = it.localConfiguration?.uri
+   494→                    if (newUri != null) {
+   495→                        // Album art will be refreshed by LaunchedEffect(uri) above
+   496→                        // when currentUri changes via recomposition
+   497→                    } else {
+   498→                        albumArt = null
+   499→                    }
+   500→                }
+   501→            }
+   502→        }
+   503→        player.addListener(listener)
+   504→        while (isActive) {
+   505→            if (!isSeeking) position = player.currentPosition.coerceAtLeast(0)
+   506→            duration = player.duration.coerceAtLeast(0)
+   507→            // Update current track info from player if available
+   508→            player.currentMediaItem?.let {
+   509→                currentTitle = it.mediaMetadata.title?.toString() ?: currentTitle
+   510→                currentArtist = it.mediaMetadata.artist?.toString() ?: currentArtist
+   511→            }
+   512→            delay(200)
+   513→        }
+   514→        player.removeListener(listener)
+   515→    }
+   516→
+   517→    // Background gradient from album art dominant (simple fallback)
+   518→    val bgColor = MaterialTheme.colorScheme.surface
+   519→
+   520→    Box(
+   521→        modifier = Modifier
+   522→            .fillMaxSize()
+   523→            .background(
+   524→                Brush.verticalGradient(
+   525→                    colors = listOf(
+   526→                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+   527→                        bgColor,
+   528→                    ),
+   529→                ),
+   530→            ),
+   531→    ) {
+   532→        Column(
+   533→            modifier = Modifier
+   534→                .fillMaxSize()
+   535→                .padding(horizontal = 24.dp, vertical = 16.dp),
+   536→            horizontalAlignment = Alignment.CenterHorizontally,
+   537→        ) {
+   538→            // ── Top bar ───────────────────────────────────────────────────
+   539→            Row(
+   540→                modifier = Modifier.fillMaxWidth(),
+   541→                verticalAlignment = Alignment.CenterVertically,
+   542→            ) {
+   543→                IconButton(onClick = onBackClick) {
+   544→                    Icon(
+   545→                        painter = painterResource(coreUiR.drawable.ic_arrow_left),
+   546→                        contentDescription = "Back",
+   547→                        tint = MaterialTheme.colorScheme.onSurface,
+   548→                    )
+   549→                }
+   550→                Text(
+   551→                    "Now Playing",
+   552→                    style = MaterialTheme.typography.titleMedium,
+   553→                    fontWeight = FontWeight.SemiBold,
+   554→                    modifier = Modifier.weight(1f),
+   555→                    textAlign = TextAlign.Center,
+   556→                )
+   557→                // Queue button
+   558→                IconButton(onClick = { showQueue = true }) {
+   559→                    Icon(
+   560→                        imageVector = NextIcons.DashBoard,
+   561→                        contentDescription = "Queue",
+   562→                        tint = MaterialTheme.colorScheme.onSurface,
+   563→                    )
+   564→                }
+   565→                // Settings button
+   566→                IconButton(onClick = { showSettings = true }) {
+   567→                    Icon(
+   568→                        imageVector = NextIcons.Settings,
+   569→                        contentDescription = "Settings",
+   570→                        tint = MaterialTheme.colorScheme.onSurface,
+   571→                    )
+   572→                }
+   573→            }
+   574→
+   575→            Spacer(modifier = Modifier.height(24.dp))
+   576→
+   577→            // ── Album art (vinyl record style) ────────────────────────────
+   578→            Box(
+   579→                modifier = Modifier
+   580→                    .size(260.dp)
+   581→                    .clip(CircleShape)
+   582→                    .background(MaterialTheme.colorScheme.surfaceVariant),
+   583→                contentAlignment = Alignment.Center,
+   584→            ) {
+   585→                // Audio visualizer behind album art
+   586→                AudioVisualizerView(
+   587→                    player = player,
+   588→                    modifier = Modifier
+   589→                        .fillMaxSize()
+   590→                        .clip(CircleShape),
+   591→                )
+   592→
+   593→                if (albumArt != null) {
+   594→                    Image(
+   595→                        bitmap = albumArt!!.asImageBitmap(),
+   596→                        contentDescription = "Album Art",
+   597→                        contentScale = ContentScale.Crop,
+   598→                        modifier = Modifier
+   599→                            .fillMaxSize()
+   600→                            .rotate(displayRotation),
+   601→                    )
+   602→                } else {
+   603→                    // Default vinyl disc icon
+   604→                    Icon(
+   605→                        painter = painterResource(coreUiR.drawable.ic_music_note),
+   606→                        contentDescription = "Music",
+   607→                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+   608→                        modifier = Modifier
+   609→                            .size(96.dp)
+   610→                            .rotate(displayRotation),
+   611→                    )
+   612→                }
+   613→                // Center hole
+   614→                Box(
+   615→                    modifier = Modifier
+   616→                        .size(32.dp)
+   617→                        .clip(CircleShape)
+   618→                        .background(MaterialTheme.colorScheme.surface),
+   619→                )
+   620→            }
+   621→
+   622→            Spacer(modifier = Modifier.height(32.dp))
+   623→
+   624→            // ── Track info ────────────────────────────────────────────────
+   625→            Text(
+   626→                currentTitle,
+   627→                style = MaterialTheme.typography.headlineSmall,
+   628→                fontWeight = FontWeight.Bold,
+   629→                maxLines = 2,
+   630→                overflow = TextOverflow.Ellipsis,
+   631→                textAlign = TextAlign.Center,
+   632→            )
+   633→            Spacer(modifier = Modifier.height(6.dp))
+   634→            Text(
+   635→                currentArtist,
+   636→                style = MaterialTheme.typography.bodyLarge,
+   637→                color = MaterialTheme.colorScheme.onSurfaceVariant,
+   638→                maxLines = 1,
+   639→                overflow = TextOverflow.Ellipsis,
+   640→                textAlign = TextAlign.Center,
+   641→            )
+   642→
+   643→            Spacer(modifier = Modifier.height(24.dp))
+   644→
+   645→            // ── Seek bar ──────────────────────────────────────────────────
+   646→            Column(modifier = Modifier.fillMaxWidth()) {
+   647→                Slider(
+   648→                    value = if (isSeeking) seekPosition.toFloat() else position.toFloat(),
+   649→                    onValueChange = { isSeeking = true; seekPosition = it.toLong() },
+   650→                    onValueChangeFinished = {
+   651→                        player.seekTo(seekPosition)
+   652→                        position = seekPosition
+   653→                        isSeeking = false
+   654→                    },
+   655→                    valueRange = 0f..(duration.toFloat().coerceAtLeast(1f)),
+   656→                    colors = SliderDefaults.colors(
+   657→                        thumbColor = MaterialTheme.colorScheme.primary,
+   658→                        activeTrackColor = MaterialTheme.colorScheme.primary,
+   659→                        inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f),
+   660→                    ),
+   661→                    modifier = Modifier.fillMaxWidth(),
+   662→                )
+   663→                Row(
+   664→                    modifier = Modifier.fillMaxWidth(),
+   665→                    horizontalArrangement = Arrangement.SpaceBetween,
+   666→                ) {
+   667→                    Text(
+   668→                        formatDurationMs(if (isSeeking) seekPosition else position),
+   669→                        style = MaterialTheme.typography.bodySmall,
+   670→                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+   671→                    )
+   672→                    Text(
+   673→                        formatDurationMs(duration),
+   674→                        style = MaterialTheme.typography.bodySmall,
+   675→                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+   676→                    )
+   677→                }
+   678→            }
+   679→
+   680→            Spacer(modifier = Modifier.height(16.dp))
+   681→
+   682→            // ── Shuffle + Repeat toggle row ──────────────────────────────
+   683→            Row(
+   684→                modifier = Modifier.fillMaxWidth(),
+   685→                horizontalArrangement = Arrangement.SpaceEvenly,
+   686→                verticalAlignment = Alignment.CenterVertically,
+   687→            ) {
+   688→                // Shuffle toggle — random playback order
+   689→                IconButton(
+   690→                    onClick = { player.shuffleModeEnabled = !player.shuffleModeEnabled },
+   691→                    modifier = Modifier.size(48.dp),
+   692→                ) {
+   693→                    Icon(
+   694→                        painter = painterResource(coreUiR.drawable.ic_shuffle),
+   695→                        contentDescription = "Shuffle",
+   696→                        tint = if (player.shuffleModeEnabled) MaterialTheme.colorScheme.primary
+   697→                        else MaterialTheme.colorScheme.onSurfaceVariant,
+   698→                        modifier = Modifier.size(22.dp),
+   699→                    )
+   700→                }
+   701→
+   702→                // Repeat toggle — cycles OFF → ALL → ONE → OFF
+   703→                IconButton(
+   704→                    onClick = {
+   705→                        player.repeatMode = when (player.repeatMode) {
+   706→                            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+   707→                            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+   708→                            Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_OFF
+   709→                            else -> Player.REPEAT_MODE_OFF
+   710→                        }
+   711→                    },
+   712→                    modifier = Modifier.size(48.dp),
+   713→                ) {
+   714→                    val repeatIcon = when (player.repeatMode) {
+   715→                        Player.REPEAT_MODE_ONE -> coreUiR.drawable.ic_loop_one
+   716→                        Player.REPEAT_MODE_ALL -> coreUiR.drawable.ic_loop_all
+   717→                        else -> coreUiR.drawable.ic_loop_off
+   718→                    }
+   719→                    val repeatTint = if (player.repeatMode != Player.REPEAT_MODE_OFF)
+   720→                        MaterialTheme.colorScheme.primary
+   721→                    else MaterialTheme.colorScheme.onSurfaceVariant
+   722→                    Icon(
+   723→                        painter = painterResource(repeatIcon),
+   724→                        contentDescription = "Repeat",
+   725→                        tint = repeatTint,
+   726→                        modifier = Modifier.size(22.dp),
+   727→                    )
+   728→                }
+   729→            }
+   730→
+   731→            Spacer(modifier = Modifier.height(8.dp))
+   732→
+   733→            // ── Playback controls ─────────────────────────────────────────
+   734→            Row(
+   735→                modifier = Modifier.fillMaxWidth(),
+   736→                horizontalArrangement = Arrangement.SpaceEvenly,
+   737→                verticalAlignment = Alignment.CenterVertically,
+   738→            ) {
+   739→                // Previous
+   740→                IconButton(
+   741→                    onClick = { if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem() },
+   742→                    modifier = Modifier.size(56.dp),
+   743→                ) {
+   744→                    Icon(
+   745→                        painter = painterResource(coreUiR.drawable.ic_skip_prev),
+   746→                        contentDescription = "Previous",
+   747→                        tint = MaterialTheme.colorScheme.onSurface,
+   748→                        modifier = Modifier.size(28.dp),
+   749→                    )
+   750→                }
+   751→
+   752→                // Rewind 10s
+   753→                IconButton(
+   754→                    onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0)) },
+   755→                    modifier = Modifier.size(48.dp),
+   756→                ) {
+   757→                    Icon(
+   758→                        painter = painterResource(coreUiR.drawable.ic_fast),
+   759→                        contentDescription = "Rewind 10s",
+   760→                        tint = MaterialTheme.colorScheme.onSurface,
+   761→                        modifier = Modifier.size(24.dp).rotate(180f),
+   762→                    )
+   763→                }
+   764→
+   765→                // Play / Pause — large button
+   766→                Surface(
+   767→                    modifier = Modifier
+   768→                        .size(72.dp)
+   769→                        .clip(CircleShape)
+   770→                        .clickable {
+   771→                            if (player.isPlaying) player.pause() else player.play()
+   772→                        },
+   773→                    color = MaterialTheme.colorScheme.primary,
+   774→                    shape = CircleShape,
+   775→                ) {
+   776→                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+   777→                        Icon(
+   778→                            painter = painterResource(
+   779→                                if (isPlaying) coreUiR.drawable.ic_pause else coreUiR.drawable.ic_play,
+   780→                            ),
+   781→                            contentDescription = if (isPlaying) "Pause" else "Play",
+   782→                            tint = MaterialTheme.colorScheme.onPrimary,
+   783→                            modifier = Modifier.size(32.dp),
+   784→                        )
+   785→                    }
+   786→                }
+   787→
+   788→                // Fast forward 10s
+   789→                IconButton(
+   790→                    onClick = { player.seekTo(player.currentPosition + 10_000L) },
+   791→                    modifier = Modifier.size(48.dp),
+   792→                ) {
+   793→                    Icon(
+   794→                        painter = painterResource(coreUiR.drawable.ic_fast),
+   795→                        contentDescription = "Forward 10s",
+   796→                        tint = MaterialTheme.colorScheme.onSurface,
+   797→                        modifier = Modifier.size(24.dp),
+   798→                    )
+   799→                }
+   800→
+   801→                // Next
+   802→                IconButton(
+   803→                    onClick = { if (player.hasNextMediaItem()) player.seekToNextMediaItem() },
+   804→                    modifier = Modifier.size(56.dp),
+   805→                ) {
+   806→                    Icon(
+   807→                        painter = painterResource(coreUiR.drawable.ic_skip_next),
+   808→                        contentDescription = "Next",
+   809→                        tint = MaterialTheme.colorScheme.onSurface,
+   810→                        modifier = Modifier.size(28.dp),
+   811→                    )
+   812→                }
+   813→            }
+   814→        }
+   815→    }
+   816→
+   817→    // Queue bottom sheet
+   818→    if (showQueue) {
+   819→        QueueBottomSheet(player = player, onDismiss = { showQueue = false })
+   820→    }
+   821→
+   822→    // Settings dialog
+   823→    if (showSettings) {
+   824→        AudioSettingsDialog(player = player, onDismiss = { showSettings = false })
+   825→    }
+   826→}
+   827→

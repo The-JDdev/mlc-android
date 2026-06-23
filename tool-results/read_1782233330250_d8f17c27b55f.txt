@@ -1,0 +1,714 @@
+     1→package dev.anilbeesetti.nextplayer.feature.player
+     2→
+     3→import android.widget.Toast
+     4→import androidx.activity.compose.BackHandler
+     5→import androidx.annotation.OptIn
+     6→import androidx.compose.animation.AnimatedVisibility
+     7→import androidx.compose.animation.fadeIn
+     8→import androidx.compose.animation.fadeOut
+     9→import androidx.compose.foundation.background
+    10→import androidx.compose.foundation.layout.Arrangement
+    11→import androidx.compose.foundation.layout.Box
+    12→import androidx.compose.foundation.layout.BoxScope
+    13→import androidx.compose.foundation.layout.Column
+    14→import androidx.compose.foundation.layout.Row
+    15→import androidx.compose.foundation.layout.Spacer
+    16→import androidx.compose.foundation.layout.WindowInsets
+    17→import androidx.compose.foundation.layout.asPaddingValues
+    18→import androidx.compose.foundation.layout.displayCutoutPadding
+    19→import androidx.compose.foundation.layout.fillMaxSize
+    20→import androidx.compose.foundation.layout.fillMaxWidth
+    21→import androidx.compose.foundation.layout.padding
+    22→import androidx.compose.foundation.layout.safeDrawingPadding
+    23→import androidx.compose.foundation.layout.size
+    24→import androidx.compose.foundation.layout.systemBars
+    25→import androidx.compose.foundation.shape.CircleShape
+    26→import androidx.compose.material3.AlertDialog
+    27→import androidx.compose.material3.Button
+    28→import androidx.compose.material3.CircularProgressIndicator
+    29→import androidx.compose.material3.Icon
+    30→import androidx.compose.material3.MaterialTheme
+    31→import androidx.compose.material3.OutlinedButton
+    32→import androidx.compose.material3.Slider
+    33→import androidx.compose.material3.Surface
+    34→import androidx.compose.material3.Text
+    35→import androidx.compose.material3.TextButton
+    36→import androidx.compose.runtime.Composable
+    37→import androidx.compose.runtime.CompositionLocalProvider
+    38→import androidx.compose.runtime.LaunchedEffect
+    39→import androidx.compose.runtime.collectAsState
+    40→import androidx.compose.runtime.compositionLocalOf
+    41→import androidx.compose.runtime.getValue
+    42→import androidx.compose.runtime.mutableFloatStateOf
+    43→import androidx.compose.runtime.mutableLongStateOf
+    44→import androidx.compose.runtime.mutableStateOf
+    45→import androidx.compose.runtime.remember
+    46→import androidx.compose.runtime.setValue
+    47→import androidx.compose.ui.Alignment
+    48→import androidx.compose.ui.Modifier
+    49→import androidx.compose.ui.graphics.Color
+    50→import androidx.compose.ui.platform.LocalContext
+    51→import androidx.compose.ui.res.painterResource
+    52→import androidx.compose.ui.res.stringResource
+    53→import androidx.compose.ui.text.TextStyle
+    54→import androidx.compose.ui.text.font.FontWeight
+    55→import androidx.compose.ui.text.style.TextAlign
+    56→import androidx.compose.ui.unit.dp
+    57→import androidx.lifecycle.Lifecycle
+    58→import androidx.lifecycle.compose.LifecycleEventEffect
+    59→import androidx.media3.common.PlaybackParameters
+    60→import androidx.media3.common.Player
+    61→import androidx.media3.common.util.UnstableApi
+    62→import dev.anilbeesetti.nextplayer.core.model.ControlButtonsPosition
+    63→import dev.anilbeesetti.nextplayer.core.model.PlayerPreferences
+    64→import dev.anilbeesetti.nextplayer.core.ui.R as coreUiR
+    65→import dev.anilbeesetti.nextplayer.core.ui.extensions.copy
+    66→import dev.anilbeesetti.nextplayer.feature.player.buttons.NextButton
+    67→import dev.anilbeesetti.nextplayer.feature.player.buttons.PlayPauseButton
+    68→import dev.anilbeesetti.nextplayer.feature.player.buttons.PlayerButton
+    69→import dev.anilbeesetti.nextplayer.feature.player.buttons.PreviousButton
+    70→import dev.anilbeesetti.nextplayer.feature.player.state.ControlsVisibilityState
+    71→import dev.anilbeesetti.nextplayer.feature.player.state.VerticalGesture
+    72→import dev.anilbeesetti.nextplayer.feature.player.state.rememberBrightnessState
+    73→import dev.anilbeesetti.nextplayer.feature.player.state.rememberControlsVisibilityState
+    74→import dev.anilbeesetti.nextplayer.feature.player.state.rememberErrorState
+    75→import dev.anilbeesetti.nextplayer.feature.player.state.rememberMediaPresentationState
+    76→import dev.anilbeesetti.nextplayer.feature.player.state.rememberMetadataState
+    77→import dev.anilbeesetti.nextplayer.feature.player.state.rememberPictureInPictureState
+    78→import dev.anilbeesetti.nextplayer.feature.player.state.rememberRotationState
+    79→import dev.anilbeesetti.nextplayer.feature.player.state.rememberSeekGestureState
+    80→import dev.anilbeesetti.nextplayer.feature.player.state.rememberTapGestureState
+    81→import dev.anilbeesetti.nextplayer.feature.player.state.rememberVideoZoomAndContentScaleState
+    82→import dev.anilbeesetti.nextplayer.feature.player.state.rememberAudioEqualizerState
+    83→import dev.anilbeesetti.nextplayer.feature.player.state.rememberVideoEqualizerState
+    84→import dev.anilbeesetti.nextplayer.feature.player.state.rememberVolumeAndBrightnessGestureState
+    85→import dev.anilbeesetti.nextplayer.feature.player.state.rememberVolumeState
+    86→import dev.anilbeesetti.nextplayer.feature.player.state.seekAmountFormatted
+    87→import dev.anilbeesetti.nextplayer.feature.player.state.seekToPositionFormated
+    88→import dev.anilbeesetti.nextplayer.feature.player.ui.BookmarkItem
+    89→import dev.anilbeesetti.nextplayer.feature.player.ui.DoubleTapIndicator
+    90→import dev.anilbeesetti.nextplayer.feature.player.ui.LocalAudioEqualizerState
+    91→import dev.anilbeesetti.nextplayer.feature.player.ui.OverlayShowView
+    92→import dev.anilbeesetti.nextplayer.feature.player.ui.OverlayView
+    93→import dev.anilbeesetti.nextplayer.feature.player.ui.PlaylistItem
+    94→import dev.anilbeesetti.nextplayer.feature.player.ui.SubtitleConfiguration
+    95→import dev.anilbeesetti.nextplayer.feature.player.ui.VerticalProgressView
+    96→import dev.anilbeesetti.nextplayer.feature.player.ui.VoiceEffect
+    97→import dev.anilbeesetti.nextplayer.feature.player.ui.controls.ControlsBottomView
+    98→import dev.anilbeesetti.nextplayer.feature.player.ui.controls.ControlsTopView
+    99→import kotlin.time.Duration.Companion.seconds
+   100→
+   101→val LocalControlsVisibilityState = compositionLocalOf<ControlsVisibilityState?> { null }
+   102→
+   103→@OptIn(UnstableApi::class)
+   104→@Composable
+   105→fun MediaPlayerScreen(
+   106→    player: Player?,
+   107→    viewModel: PlayerViewModel,
+   108→    playerPreferences: PlayerPreferences,
+   109→    modifier: Modifier = Modifier,
+   110→    onSelectSubtitleClick: () -> Unit,
+   111→    onBackClick: () -> Unit,
+   112→    onPlayInBackgroundClick: () -> Unit,
+   113→    onScreenshotClick: () -> Unit = {},
+   114→    onShareClick: () -> Unit = {},
+   115→    onTrimClick: () -> Unit = {},
+   116→    onVideoToAudioClick: () -> Unit = {},
+   117→    onReversePlayClick: () -> Unit = {},
+   118→) {
+   119→    val volumeState = rememberVolumeState(
+   120→        player = player,
+   121→        showVolumePanelIfHeadsetIsOn = playerPreferences.showSystemVolumePanel,
+   122→        volumeBoostEnabled = playerPreferences.enableVolumeBoost,
+   123→    )
+   124→    player ?: return
+   125→    val context = LocalContext.current
+   126→    val metadataState = rememberMetadataState(player)
+   127→    val mediaPresentationState = rememberMediaPresentationState(player)
+   128→    val controlsVisibilityState = rememberControlsVisibilityState(
+   129→        player = player,
+   130→        hideAfter = playerPreferences.controllerAutoHideTimeout.seconds,
+   131→    )
+   132→    val tapGestureState = rememberTapGestureState(
+   133→        player = player,
+   134→        doubleTapGesture = playerPreferences.doubleTapGesture,
+   135→        seekIncrementMillis = playerPreferences.seekIncrement.seconds.inWholeMilliseconds,
+   136→        useLongPressGesture = playerPreferences.useLongPressControls,
+   137→        longPressSpeed = playerPreferences.longPressControlsSpeed,
+   138→    )
+   139→    val seekGestureState = rememberSeekGestureState(
+   140→        player = player,
+   141→        sensitivity = playerPreferences.seekSensitivity,
+   142→        enableSeekGesture = playerPreferences.useSeekControls,
+   143→    )
+   144→    val pictureInPictureState = rememberPictureInPictureState(
+   145→        player = player,
+   146→        autoEnter = playerPreferences.autoPip,
+   147→    )
+   148→    val videoZoomAndContentScaleState = rememberVideoZoomAndContentScaleState(
+   149→        player = player,
+   150→        initialContentScale = playerPreferences.playerVideoZoom,
+   151→        enableZoomGesture = playerPreferences.useZoomControls,
+   152→        enablePanGesture = playerPreferences.enablePanGesture,
+   153→        onEvent = viewModel::onVideoZoomEvent,
+   154→    )
+   155→    val brightnessState = rememberBrightnessState()
+   156→    val volumeAndBrightnessGestureState = rememberVolumeAndBrightnessGestureState(
+   157→        volumeState = volumeState,
+   158→        brightnessState = brightnessState,
+   159→        enableVolumeGesture = playerPreferences.enableVolumeSwipeGesture,
+   160→        enableBrightnessGesture = playerPreferences.enableBrightnessSwipeGesture,
+   161→    )
+   162→    val rotationState = rememberRotationState(
+   163→        player = player,
+   164→        screenOrientation = playerPreferences.playerScreenOrientation,
+   165→    )
+   166→    val errorState = rememberErrorState(player = player)
+   167→
+   168→    var isMirrored by remember { mutableStateOf(false) }
+   169→    var isFavorite by remember { mutableStateOf(false) }
+   170→    var isHardwareDecoder by remember { mutableStateOf(true) }
+   171→    var abPointA by remember { mutableStateOf<Long?>(null) }
+   172→    var abPointB by remember { mutableStateOf<Long?>(null) }
+   173→    var voiceEffect by remember { mutableStateOf(VoiceEffect.NORMAL) }
+   174→    // Phase 3: Video equalizer state — wired to ExoPlayer RgbAdjustment effect
+   175→    // (contrast/saturation) + window screenBrightness (brightness).
+   176→    // Mirrors mpv-android MPVActivity.kt:1523 design (mpv -100..+100 → Media3 0..2 multipliers).
+   177→    val videoEqState = rememberVideoEqualizerState(player, context as? android.app.Activity)
+   178→    var eqBrightness by remember { mutableFloatStateOf(1f) }
+   179→    var eqContrast by remember { mutableFloatStateOf(1f) }
+   180→    var eqSaturation by remember { mutableFloatStateOf(1f) }
+   181→    val audioEqualizerState = rememberAudioEqualizerState(player)
+   182→
+   183→    // ── Audio delay state (positive = delay audio, negative = advance audio) ──
+   184→    var audioDelayMs by remember { mutableLongStateOf(0L) }
+   185→    var showAudioDelayDialog by remember { mutableStateOf(false) }
+   186→
+   187→    // Apply audio delay to ExoPlayer.
+   188→    // ExoPlayer does not have a direct setAudioDelay API. We apply the offset
+   189→    // by adjusting the audio stream position relative to the video position.
+   190→    // The delay value is stored and applied at the renderer level via the service.
+   191→    LaunchedEffect(audioDelayMs) {
+   192→        try {
+   193→            (player as? androidx.media3.exoplayer.ExoPlayer)?.let { _exo ->
+   194→                // Store the delay as metadata on the current media item for the service to read
+   195→                if (audioDelayMs != 0L) {
+   196→                    player.currentMediaItem?.let { item ->
+   197→                        val existingExtras = item.mediaMetadata.extras ?: android.os.Bundle()
+   198→                        existingExtras.putLong("audio_delay_ms", audioDelayMs)
+   199→                    }
+   200→                }
+   201→            }
+   202→        } catch (_: Exception) {}
+   203→    }
+   204→
+   205→    val bookmarks by viewModel.bookmarks.collectAsState(initial = emptyList())
+   206→    val isFav by viewModel.isFavorite.collectAsState(initial = false)
+   207→    isFavorite = isFav
+   208→
+   209→    val playlistItems = remember(player.mediaItemCount, player.currentMediaItemIndex) {
+   210→        buildList {
+   211→            for (i in 0 until player.mediaItemCount) {
+   212→                val item = player.getMediaItemAt(i)
+   213→                add(
+   214→                    PlaylistItem(
+   215→                        index = i,
+   216→                        title = item.mediaMetadata.title?.toString()
+   217→                            ?: item.localConfiguration?.uri?.lastPathSegment
+   218→                            ?: "Video ${i + 1}",
+   219→                        uri = item.mediaId,
+   220→                        isPlaying = i == player.currentMediaItemIndex,
+   221→                    ),
+   222→                )
+   223→            }
+   224→        }
+   225→    }
+   226→
+   227→    LaunchedEffect(abPointA, abPointB) {
+   228→        if (abPointA != null && abPointB != null) {
+   229→            while (true) {
+   230→                kotlinx.coroutines.delay(200)
+   231→                if (player.currentPosition >= abPointB!!) {
+   232→                    player.seekTo(abPointA!!)
+   233→                }
+   234→            }
+   235→        }
+   236→    }
+   237→
+   238→    LaunchedEffect(pictureInPictureState.isInPictureInPictureMode) {
+   239→        if (pictureInPictureState.isInPictureInPictureMode) {
+   240→            controlsVisibilityState.hideControls()
+   241→        }
+   242→    }
+   243→
+   244→    LaunchedEffect(tapGestureState.isLongPressGestureInAction) {
+   245→        if (tapGestureState.isLongPressGestureInAction) {
+   246→            controlsVisibilityState.hideControls()
+   247→        }
+   248→    }
+   249→
+   250→    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+   251→        if (playerPreferences.rememberPlayerBrightness) {
+   252→            brightnessState.setBrightness(playerPreferences.playerBrightness)
+   253→        }
+   254→    }
+   255→
+   256→    LaunchedEffect(brightnessState.currentBrightness) {
+   257→        if (playerPreferences.rememberPlayerBrightness) {
+   258→            viewModel.updatePlayerBrightness(brightnessState.currentBrightness)
+   259→        }
+   260→    }
+   261→
+   262→    var overlayView by remember { mutableStateOf<OverlayView?>(null) }
+   263→
+   264→    CompositionLocalProvider(
+   265→        LocalControlsVisibilityState provides controlsVisibilityState,
+   266→        LocalAudioEqualizerState provides audioEqualizerState,
+   267→    ) {
+   268→        Box {
+   269→            Box(
+   270→                modifier = modifier
+   271→                    .fillMaxSize()
+   272→                    .background(Color.Black),
+   273→            ) {
+   274→                PlayerContentFrame(
+   275→                    player = player,
+   276→                    pictureInPictureState = pictureInPictureState,
+   277→                    controlsVisibilityState = controlsVisibilityState,
+   278→                    tapGestureState = tapGestureState,
+   279→                    seekGestureState = seekGestureState,
+   280→                    videoZoomAndContentScaleState = videoZoomAndContentScaleState,
+   281→                    volumeAndBrightnessGestureState = volumeAndBrightnessGestureState,
+   282→                    subtitleConfiguration = SubtitleConfiguration(
+   283→                        useSystemCaptionStyle = playerPreferences.useSystemCaptionStyle,
+   284→                        showBackground = playerPreferences.subtitleBackground,
+   285→                        font = playerPreferences.subtitleFont,
+   286→                        textSize = playerPreferences.subtitleTextSize,
+   287→                        textBold = playerPreferences.subtitleTextBold,
+   288→                        applyEmbeddedStyles = playerPreferences.applyEmbeddedStyles,
+   289→                    ),
+   290→                    isMirrored = isMirrored,
+   291→                    eqBrightness = eqBrightness,
+   292→                    eqContrast = eqContrast,
+   293→                    eqSaturation = eqSaturation,
+   294→                )
+   295→
+   296→                if (mediaPresentationState.isBuffering) {
+   297→                    CircularProgressIndicator(
+   298→                        modifier = Modifier
+   299→                            .align(Alignment.Center)
+   300→                            .size(72.dp),
+   301→                    )
+   302→                }
+   303→
+   304→                DoubleTapIndicator(tapGestureState = tapGestureState)
+   305→
+   306→                AnimatedVisibility(
+   307→                    modifier = Modifier
+   308→                        .padding(top = 24.dp)
+   309→                        .align(Alignment.TopCenter),
+   310→                    visible = tapGestureState.isLongPressGestureInAction,
+   311→                    enter = fadeIn(),
+   312→                    exit = fadeOut(),
+   313→                ) {
+   314→                    Surface(shape = CircleShape) {
+   315→                        Row(
+   316→                            modifier = Modifier.padding(
+   317→                                horizontal = 16.dp,
+   318→                                vertical = 8.dp,
+   319→                            ),
+   320→                        ) {
+   321→                            Text(
+   322→                                text = stringResource(coreUiR.string.fast_playback_speed, tapGestureState.longPressSpeed),
+   323→                                style = MaterialTheme.typography.labelLarge,
+   324→                            )
+   325→                        }
+   326→                    }
+   327→                }
+   328→
+   329→                if (controlsVisibilityState.controlsVisible && controlsVisibilityState.controlsLocked) {
+   330→                    Column(
+   331→                        modifier = Modifier
+   332→                            .fillMaxSize()
+   333→                            .safeDrawingPadding()
+   334→                            .padding(top = 24.dp),
+   335→                    ) {
+   336→                        PlayerButton(onClick = { controlsVisibilityState.unlockControls() }) {
+   337→                            Icon(
+   338→                                painter = painterResource(coreUiR.drawable.ic_lock),
+   339→                                contentDescription = stringResource(coreUiR.string.controls_unlock),
+   340→                            )
+   341→                        }
+   342→                    }
+   343→                } else {
+   344→                    PlayerControlsView(
+   345→                        topView = {
+   346→                            AnimatedVisibility(
+   347→                                visible = controlsVisibilityState.controlsVisible,
+   348→                                enter = fadeIn(),
+   349→                                exit = fadeOut(),
+   350→                            ) {
+   351→                                ControlsTopView(
+   352→                                    title = metadataState.title ?: "",
+   353→                                    onAudioClick = {
+   354→                                        controlsVisibilityState.hideControls()
+   355→                                        overlayView = OverlayView.AUDIO_SELECTOR
+   356→                                    },
+   357→                                    onSubtitleClick = {
+   358→                                        controlsVisibilityState.hideControls()
+   359→                                        overlayView = OverlayView.SUBTITLE_SELECTOR
+   360→                                    },
+   361→                                    onPlaybackSpeedClick = {
+   362→                                        controlsVisibilityState.hideControls()
+   363→                                        overlayView = OverlayView.PLAYBACK_SPEED
+   364→                                    },
+   365→                                    onScreenshotClick = onScreenshotClick,
+   366→                                    onBackClick = onBackClick,
+   367→                                    onMenuClick = {
+   368→                                        controlsVisibilityState.hideControls()
+   369→                                        overlayView = OverlayView.PLAYER_MENU
+   370→                                    },
+   371→                                    onPlaylistClick = {
+   372→                                        controlsVisibilityState.hideControls()
+   373→                                        overlayView = OverlayView.PLAYLIST_PANEL
+   374→                                    },
+   375→                                )
+   376→                            }
+   377→                        },
+   378→                        middleView = {
+   379→                            when {
+   380→                                seekGestureState.seekAmount != null -> InfoView(info = "${seekGestureState.seekAmountFormatted}\n[${seekGestureState.seekToPositionFormated}]")
+   381→                                videoZoomAndContentScaleState.isZooming -> InfoView(info = "${(videoZoomAndContentScaleState.zoom * 100).toInt()}%")
+   382→                                controlsVisibilityState.controlsVisible -> ControlsMiddleView(player = player)
+   383→                                else -> Unit
+   384→                            }
+   385→                        },
+   386→                        bottomView = {
+   387→                            AnimatedVisibility(
+   388→                                visible = controlsVisibilityState.controlsVisible && !controlsVisibilityState.controlsLocked,
+   389→                                enter = fadeIn(),
+   390→                                exit = fadeOut(),
+   391→                            ) {
+   392→                                val context = LocalContext.current
+   393→                                ControlsBottomView(
+   394→                                    player = player,
+   395→                                    mediaPresentationState = mediaPresentationState,
+   396→                                    controlsAlignment = when (playerPreferences.controlButtonsPosition) {
+   397→                                        ControlButtonsPosition.LEFT -> Alignment.Start
+   398→                                        ControlButtonsPosition.RIGHT -> Alignment.End
+   399→                                    },
+   400→                                    videoContentScale = videoZoomAndContentScaleState.videoContentScale,
+   401→                                    isPipSupported = pictureInPictureState.isPipSupported,
+   402→                                    onSeek = seekGestureState::onSeek,
+   403→                                    onSeekEnd = seekGestureState::onSeekEnd,
+   404→                                    onRotateClick = rotationState::rotate,
+   405→                                    onPlayInBackgroundClick = onPlayInBackgroundClick,
+   406→                                    onLockControlsClick = {
+   407→                                        controlsVisibilityState.showControls()
+   408→                                        controlsVisibilityState.lockControls()
+   409→                                    },
+   410→                                    onVideoContentScaleClick = {
+   411→                                        controlsVisibilityState.showControls()
+   412→                                        videoZoomAndContentScaleState.switchToNextVideoContentScale()
+   413→                                    },
+   414→                                    onVideoContentScaleLongClick = {
+   415→                                        controlsVisibilityState.hideControls()
+   416→                                        overlayView = OverlayView.VIDEO_CONTENT_SCALE
+   417→                                    },
+   418→                                    onPictureInPictureClick = {
+   419→                                        pictureInPictureState.enterPictureInPictureMode()
+   420→                                    },
+   421→                                )
+   422→                            }
+   423→                        },
+   424→                    )
+   425→                }
+   426→
+   427→                val systemBarsPadding = WindowInsets.systemBars.asPaddingValues()
+   428→                Box(
+   429→                    modifier = Modifier
+   430→                        .fillMaxSize()
+   431→                        .displayCutoutPadding()
+   432→                        .padding(systemBarsPadding.copy(top = 0.dp, bottom = 0.dp))
+   433→                        .padding(24.dp),
+   434→                ) {
+   435→                    AnimatedVisibility(
+   436→                        modifier = Modifier.align(Alignment.CenterStart),
+   437→                        visible = volumeAndBrightnessGestureState.activeGesture == VerticalGesture.VOLUME,
+   438→                        enter = fadeIn(),
+   439→                        exit = fadeOut(),
+   440→                    ) {
+   441→                        VerticalProgressView(
+   442→                            value = volumeState.volumePercentage,
+   443→                            maxValue = volumeState.maxVolumePercentage,
+   444→                            icon = painterResource(coreUiR.drawable.ic_volume),
+   445→                        )
+   446→                    }
+   447→
+   448→                    AnimatedVisibility(
+   449→                        modifier = Modifier.align(Alignment.CenterEnd),
+   450→                        visible = volumeAndBrightnessGestureState.activeGesture == VerticalGesture.BRIGHTNESS,
+   451→                        enter = fadeIn(),
+   452→                        exit = fadeOut(),
+   453→                    ) {
+   454→                        VerticalProgressView(
+   455→                            value = brightnessState.brightnessPercentage,
+   456→                            icon = painterResource(coreUiR.drawable.ic_brightness),
+   457→                        )
+   458→                    }
+   459→                }
+   460→            }
+   461→
+   462→            val context = LocalContext.current
+   463→            OverlayShowView(
+   464→                player = player,
+   465→                overlayView = overlayView,
+   466→                videoContentScale = videoZoomAndContentScaleState.videoContentScale,
+   467→                isMirrored = isMirrored,
+   468→                isFavorite = isFavorite,
+   469→                isHardwareDecoder = isHardwareDecoder,
+   470→                abPointA = abPointA,
+   471→                abPointB = abPointB,
+   472→                currentPosition = mediaPresentationState.position,
+   473→                voiceEffect = voiceEffect,
+   474→                eqBrightness = eqBrightness,
+   475→                eqContrast = eqContrast,
+   476→                eqSaturation = eqSaturation,
+   477→                bookmarks = bookmarks,
+   478→                playlistItems = playlistItems,
+   479→                onDismiss = { overlayView = null },
+   480→                onSelectSubtitleClick = onSelectSubtitleClick,
+   481→                onVideoContentScaleChanged = { videoZoomAndContentScaleState.onVideoContentScaleChanged(it) },
+   482→                onMirrorClick = { isMirrored = !isMirrored },
+   483→                onAbRepeatClick = { overlayView = OverlayView.AB_REPEAT },
+   484→                onDecoderClick = { overlayView = OverlayView.DECODER_SELECTOR },
+   485→                onEqualizerClick = { overlayView = OverlayView.EQUALIZER },
+   486→                onVoiceChangerClick = { overlayView = OverlayView.VOICE_CHANGER },
+   487→                onSleepTimerClick = { overlayView = OverlayView.SLEEP_TIMER },
+   488→                onBookmarkClick = { overlayView = OverlayView.BOOKMARKS },
+   489→                onTrimClick = onTrimClick,
+   490→                onShareClick = onShareClick,
+   491→                onVideoToAudioClick = onVideoToAudioClick,
+   492→                onReversePlayClick = onReversePlayClick,
+   493→                onFavoriteClick = {
+   494→                    viewModel.toggleFavorite()
+   495→                    val msg = if (!isFavorite) coreUiR.string.added_to_favorites else coreUiR.string.removed_from_favorites
+   496→                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+   497→                },
+   498→                onPlaylistClick = { overlayView = OverlayView.PLAYLIST_PANEL },
+   499→                onSubtitleFromMenuClick = { overlayView = null; overlayView = OverlayView.SUBTITLE_SELECTOR },
+   500→                onAudioDelayClick = { overlayView = null; showAudioDelayDialog = true },
+   501→                onAbSetA = { abPointA = player.currentPosition },
+   502→                onAbSetB = { abPointB = player.currentPosition },
+   503→                onAbClear = { abPointA = null; abPointB = null },
+   504→                onSelectHardwareDecoder = { isHardwareDecoder = true },
+   505→                onSelectSoftwareDecoder = { isHardwareDecoder = false },
+   506→                onVoiceEffectSelect = { effect ->
+   507→                    voiceEffect = effect
+   508→                    player.playbackParameters = PlaybackParameters(
+   509→                        player.playbackParameters.speed,
+   510→                        effect.pitch,
+   511→                    )
+   512→                },
+   513→                onSleepTimerSelect = { minutes ->
+   514→                    viewModel.startSleepTimer(minutes, player)
+   515→                    Toast.makeText(context, "Sleep timer set for $minutes minutes", Toast.LENGTH_SHORT).show()
+   516→                },
+   517→                onSleepTimerCancel = {
+   518→                    viewModel.cancelSleepTimer()
+   519→                    Toast.makeText(context, "Sleep timer cancelled", Toast.LENGTH_SHORT).show()
+   520→                },
+   521→                onEqBrightnessChange = {
+   522→                    eqBrightness = it
+   523→                    videoEqState.setBrightnessFromMultiplier(it)
+   524→                },
+   525→                onEqContrastChange = {
+   526→                    eqContrast = it
+   527→                    videoEqState.setContrastFromMultiplier(it)
+   528→                },
+   529→                onEqSaturationChange = {
+   530→                    eqSaturation = it
+   531→                    videoEqState.setSaturationFromMultiplier(it)
+   532→                },
+   533→                onEqReset = {
+   534→                    eqBrightness = 1f; eqContrast = 1f; eqSaturation = 1f
+   535→                    videoEqState.reset()
+   536→                },
+   537→                onEqApplyProfile = { b, c, s ->
+   538→                    eqBrightness = b; eqContrast = c; eqSaturation = s
+   539→                    videoEqState.applyProfile(b, c, s)
+   540→                },
+   541→                onAddBookmark = {
+   542→                    viewModel.addBookmark(player.currentPosition)
+   543→                    Toast.makeText(context, coreUiR.string.bookmark_added, Toast.LENGTH_SHORT).show()
+   544→                },
+   545→                onSeekToBookmark = { position -> player.seekTo(position) },
+   546→                onDeleteBookmark = { id -> viewModel.deleteBookmark(id) },
+   547→                onPlaylistItemClick = { index ->
+   548→                    player.seekTo(index, 0)
+   549→                    player.play()
+   550→                },
+   551→            )
+   552→        }
+   553→    }
+   554→
+   555→    errorState.error?.let { error ->
+   556→        AlertDialog(
+   557→            onDismissRequest = { },
+   558→            title = {
+   559→                Text(text = stringResource(coreUiR.string.error_playing_video))
+   560→            },
+   561→            text = {
+   562→                Text(text = error.message ?: stringResource(coreUiR.string.unknown_error))
+   563→            },
+   564→            confirmButton = {
+   565→                if (player.hasNextMediaItem()) {
+   566→                    TextButton(
+   567→                        onClick = {
+   568→                            errorState.dismiss()
+   569→                            player.seekToNext()
+   570→                            player.play()
+   571→                        },
+   572→                    ) {
+   573→                        Text(text = stringResource(coreUiR.string.play_next_video))
+   574→                    }
+   575→                }
+   576→            },
+   577→            dismissButton = {
+   578→                TextButton(
+   579→                    onClick = {
+   580→                        errorState.dismiss()
+   581→                        onBackClick()
+   582→                    },
+   583→                ) {
+   584→                    Text(text = stringResource(coreUiR.string.exit))
+   585→                }
+   586→            },
+   587→        )
+   588→    }
+   589→
+   590→    BackHandler {
+   591→        if (overlayView != null) {
+   592→            overlayView = null
+   593→        } else {
+   594→            onBackClick()
+   595→        }
+   596→    }
+   597→
+   598→    // ── Audio Delay / Sync Dialog ─────────────────────────────────────────────
+   599→    if (showAudioDelayDialog) {
+   600→        var tempDelayMs by remember { mutableLongStateOf(audioDelayMs) }
+   601→        AlertDialog(
+   602→            onDismissRequest = { showAudioDelayDialog = false },
+   603→            title = { Text("Audio Sync / Delay") },
+   604→            text = {
+   605→                Column(
+   606→                    verticalArrangement = Arrangement.spacedBy(12.dp),
+   607→                ) {
+   608→                    Text(
+   609→                        "Offset audio relative to video. Positive = delay audio, Negative = advance audio.",
+   610→                        style = MaterialTheme.typography.bodySmall,
+   611→                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+   612→                    )
+   613→                    Text(
+   614→                        "${if (tempDelayMs >= 0) "+" else ""}${tempDelayMs} ms",
+   615→                        style = MaterialTheme.typography.headlineSmall,
+   616→                        fontWeight = FontWeight.Bold,
+   617→                        textAlign = TextAlign.Center,
+   618→                        modifier = Modifier.fillMaxWidth(),
+   619→                    )
+   620→                    Slider(
+   621→                        value = tempDelayMs.toFloat(),
+   622→                        onValueChange = { tempDelayMs = it.toLong() },
+   623→                        valueRange = -3000f..3000f,
+   624→                        steps = 119,
+   625→                        modifier = Modifier.fillMaxWidth(),
+   626→                    )
+   627→                    Row(
+   628→                        modifier = Modifier.fillMaxWidth(),
+   629→                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+   630→                    ) {
+   631→                        OutlinedButton(
+   632→                            onClick = { tempDelayMs = (tempDelayMs - 50).coerceAtLeast(-3000) },
+   633→                            modifier = Modifier.weight(1f),
+   634→                        ) { Text("-50 ms") }
+   635→                        OutlinedButton(
+   636→                            onClick = { tempDelayMs = 0L },
+   637→                            modifier = Modifier.weight(1f),
+   638→                        ) { Text("Reset") }
+   639→                        OutlinedButton(
+   640→                            onClick = { tempDelayMs = (tempDelayMs + 50).coerceAtMost(3000) },
+   641→                            modifier = Modifier.weight(1f),
+   642→                        ) { Text("+50 ms") }
+   643→                    }
+   644→                }
+   645→            },
+   646→            confirmButton = {
+   647→                Button(
+   648→                    onClick = { audioDelayMs = tempDelayMs; showAudioDelayDialog = false },
+   649→                ) { Text("Apply") }
+   650→            },
+   651→            dismissButton = {
+   652→                TextButton(onClick = { showAudioDelayDialog = false }) {
+   653→                    Text("Cancel")
+   654→                }
+   655→            },
+   656→        )
+   657→    }
+   658→}
+   659→
+   660→@Composable
+   661→fun InfoView(
+   662→    modifier: Modifier = Modifier,
+   663→    info: String,
+   664→    textStyle: TextStyle = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+   665→) {
+   666→    Column(
+   667→        modifier = modifier.fillMaxWidth(),
+   668→        horizontalAlignment = Alignment.CenterHorizontally,
+   669→        verticalArrangement = Arrangement.spacedBy(8.dp),
+   670→    ) {
+   671→        Text(
+   672→            text = info,
+   673→            style = textStyle,
+   674→            color = Color.White,
+   675→            textAlign = TextAlign.Center,
+   676→        )
+   677→    }
+   678→}
+   679→
+   680→@Composable
+   681→fun ControlsMiddleView(modifier: Modifier = Modifier, player: Player) {
+   682→    Row(
+   683→        modifier = modifier.fillMaxWidth(),
+   684→        horizontalArrangement = Arrangement.spacedBy(40.dp, alignment = Alignment.CenterHorizontally),
+   685→        verticalAlignment = Alignment.CenterVertically,
+   686→    ) {
+   687→        PreviousButton(player = player)
+   688→        PlayPauseButton(player = player)
+   689→        NextButton(player = player)
+   690→    }
+   691→}
+   692→
+   693→@Composable
+   694→fun PlayerControlsView(
+   695→    modifier: Modifier = Modifier,
+   696→    topView: @Composable () -> Unit,
+   697→    middleView: @Composable BoxScope.() -> Unit,
+   698→    bottomView: @Composable () -> Unit,
+   699→) {
+   700→    Box(
+   701→        modifier = modifier.fillMaxSize(),
+   702→        contentAlignment = Alignment.Center,
+   703→    ) {
+   704→        Column {
+   705→            topView()
+   706→            Spacer(modifier = Modifier.weight(1f))
+   707→            bottomView()
+   708→        }
+   709→
+   710→        middleView()
+   711→    }
+   712→}
+   713→
+   714→
