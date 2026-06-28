@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory android:title="@string/pref_appearance_cat">
+        <ListPreference
+            android:key="theme"
+            android:title="@string/pref_theme_title"
+            android:summary="@string/pref_theme_summary"
+            android:entries="@array/theme_names"
+            android:entryValues="@array/theme_values"
+            android:defaultValue="system" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_playback_cat">
+        <SwitchPreferenceCompat
+            android:key="hwdec"
+            android:title="@string/pref_hwdec_title"
+            android:summary="@string/pref_hwdec_summary"
+            android:defaultValue="true" />
+        <SeekBarPreference
+            android:key="default_volume"
+            android:title="@string/pref_default_volume_title"
+            android:defaultValue="100"
+            android:max="100"
+            app:showSeekBarValue="true" />
+        <SeekBarPreference
+            android:key="default_speed"
+            android:title="@string/pref_default_speed_title"
+            android:defaultValue="100"
+            android:max="400"
+            app:showSeekBarValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_subtitles_cat">
+        <SeekBarPreference
+            android:key="sub_size"
+            android:title="@string/pref_sub_size_title"
+            android:defaultValue="55"
+            android:max="100"
+            app:showSeekBarValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/pref_advanced_cat">
+        <Preference
+            android:key="clear_recents"
+            android:title="@string/pref_clear_recents_title"
+            android:summary="@string/pref_clear_recents_summary" />
+        <Preference
+            android:key="clear_bookmarks"
+            android:title="@string/pref_clear_bookmarks_title"
+            android:summary="@string/pref_clear_bookmarks_summary" />
+    </PreferenceCategory>
+
+</PreferenceScreen>

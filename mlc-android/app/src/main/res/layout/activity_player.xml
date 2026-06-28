@@ -1,0 +1,232 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg_dark">
+
+    <!-- Video surface -->
+    <com.jdx.videoplayer.player.MPVView
+        android:id="@+id/mpv_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_gravity="center" />
+
+    <!-- Tap-to-seek overlay (left/right thirds) -->
+    <com.jdx.videoplayer.widget.TapSeekLayout
+        android:id="@+id/tap_seek_layout"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Transparent layer used to capture gestures -->
+    <View
+        android:id="@+id/gesture_layer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Floating brightness bar (left side, shows on vertical swipe) -->
+    <com.jdx.videoplayer.widget.VerticalBar
+        android:id="@+id/brightness_bar"
+        android:layout_width="80dp"
+        android:layout_height="160dp"
+        android:layout_gravity="start|center_vertical"
+        android:layout_marginStart="32dp"
+        android:visibility="gone" />
+
+    <!-- Floating volume bar (right side, shows on vertical swipe) -->
+    <com.jdx.videoplayer.widget.VerticalBar
+        android:id="@+id/volume_bar"
+        android:layout_width="80dp"
+        android:layout_height="160dp"
+        android:layout_gravity="end|center_vertical"
+        android:layout_marginEnd="32dp"
+        android:visibility="gone" />
+
+    <!-- OSD text (shows transient feedback like "-10s", "Aspect 16:9") -->
+    <TextView
+        android:id="@+id/osd_text"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:background="#99000000"
+        android:paddingHorizontal="20dp"
+        android:paddingVertical="8dp"
+        android:textColor="@color/white"
+        android:textSize="18sp"
+        android:textStyle="bold"
+        android:alpha="0"
+        android:visibility="gone" />
+
+    <!-- Battery + clock overlay (top-right corner) -->
+    <com.jdx.videoplayer.widget.BatteryClockView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_margin="12dp"
+        android:orientation="horizontal" />
+
+    <!-- Controls panel -->
+    <LinearLayout
+        android:id="@+id/controls_panel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:visibility="visible">
+
+        <!-- Top bar -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:background="@color/bg_panel"
+            android:paddingHorizontal="12dp">
+
+            <ImageButton
+                android:id="@+id/back_btn"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@android:drawable/ic_media_previous"
+                android:contentDescription="@string/about_title"
+                app:tint="@color/white" />
+
+            <Space android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+
+            <ImageButton
+                android:id="@+id/lock_btn"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@android:drawable/ic_menu_view"
+                android:contentDescription="@string/lock"
+                app:tint="@color/white" />
+
+            <ImageButton
+                android:id="@+id/audio_btn"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@android:drawable/ic_lock_silent_mode_off"
+                android:contentDescription="@string/audio_track"
+                app:tint="@color/white" />
+
+            <ImageButton
+                android:id="@+id/sub_btn"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@android:drawable/ic_menu_edit"
+                android:contentDescription="@string/subtitle_track"
+                app:tint="@color/white" />
+
+            <ImageButton
+                android:id="@+id/aspect_btn"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@android:drawable/ic_menu_crop"
+                android:contentDescription="@string/aspect_ratio"
+                app:tint="@color/white" />
+
+            <ImageButton
+                android:id="@+id/overflow_btn"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@android:drawable/ic_menu_more"
+                android:contentDescription="More options"
+                app:tint="@color/white" />
+
+            <ImageButton
+                android:id="@+id/pip_btn"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@android:drawable/ic_menu_view"
+                android:contentDescription="@string/pip"
+                app:tint="@color/white" />
+        </LinearLayout>
+
+        <Space android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="1" />
+
+        <!-- Bottom bar: seek + play/pause -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="@color/bg_panel"
+            android:padding="12dp">
+
+            <SeekBar
+                android:id="@+id/seek_bar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="100"
+                android:progress="0"
+                android:progressTint="@color/brand_primary"
+                android:thumbTint="@color/brand_primary" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <ImageButton
+                    android:id="@+id/seek_back_10_btn"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:src="@android:drawable/ic_media_rew"
+                    android:contentDescription="@string/seek_back_10"
+                    app:tint="@color/white" />
+
+                <ImageButton
+                    android:id="@+id/play_pause_btn"
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:src="@drawable/ic_play"
+                    android:contentDescription="@string/play"
+                    app:tint="@color/white" />
+
+                <ImageButton
+                    android:id="@+id/seek_fwd_30_btn"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:src="@android:drawable/ic_media_ff"
+                    android:contentDescription="@string/seek_fwd_30"
+                    app:tint="@color/white" />
+
+                <TextView
+                    android:id="@+id/position_text"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="16dp"
+                    android:text="00:00"
+                    android:textColor="@color/text_primary"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginHorizontal="6dp"
+                    android:text="/"
+                    android:textColor="@color/text_secondary" />
+
+                <TextView
+                    android:id="@+id/duration_text"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="00:00"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="14sp" />
+
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+</FrameLayout>

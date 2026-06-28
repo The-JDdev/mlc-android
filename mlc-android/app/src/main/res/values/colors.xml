@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand colors -->
+    <color name="brand_primary">#FF1E88E5</color>
+    <color name="brand_primary_dark">#FF1565C0</color>
+    <color name="brand_accent">#FF26C6DA</color>
+
+    <!-- Dark theme -->
+    <color name="bg_dark">#FF0A0A0A</color>
+    <color name="bg_panel">#EE0F0F0F</color>
+
+    <!-- AMOLED theme (true black) -->
+    <color name="bg_amoled">#FF000000</color>
+    <color name="bg_panel_amoled">#EE000000</color>
+
+    <!-- Midnight Blue theme -->
+    <color name="bg_midnight">#FF0A1428</color>
+    <color name="bg_panel_midnight">#EE0F1B33</color>
+    <color name="brand_primary_midnight">#FF42A5F5</color>
+    <color name="brand_accent_midnight">#FF80D8FF</color>
+
+    <!-- Text -->
+    <color name="text_primary">#FFFFFFFF</color>
+    <color name="text_secondary">#B3FFFFFF</color>
+    <color name="text_hint">#80FFFFFF</color>
+    <color name="text_primary_light">#FF1A1A1A</color>
+    <color name="text_secondary_light">#B31A1A1A</color>
+
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

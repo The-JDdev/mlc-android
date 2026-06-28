@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="20dp">
+    <Button android:id="@+id/option_5min"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/sleep_5_min" />
+    <Button android:id="@+id/option_10min"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/sleep_10_min" />
+    <Button android:id="@+id/option_15min"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/sleep_15_min" />
+    <Button android:id="@+id/option_30min"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/sleep_30_min" />
+    <Button android:id="@+id/option_60min"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/sleep_60_min" />
+    <Button android:id="@+id/option_stop_now"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/sleep_stop_now" />
+</LinearLayout>

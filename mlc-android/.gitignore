@@ -1,0 +1,24 @@
+# Editor / IDE config
+.idea/
+*.iml
+.vscode/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+build/
+.cxx/
+.gradle/
+local.properties
+captures/
+
+# Native prebuilt libs ARE committed (libmpv.so + FFmpeg deps) — see README.
+# To swap them with your own build, just drop new .so files here.
+
+# Keystore
+*.jks
+*.keystore
+keystore.properties
