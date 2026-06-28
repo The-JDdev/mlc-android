@@ -24,7 +24,7 @@ SOFTWARE.
 
 NOTE: This MIT License covers only the source code in this repository. The
 libmpv native library (libmpv.so and its FFmpeg dependencies) is licensed
-under GPL-2.0-or-later and is NOT bundled in this repository. Distributors
-of compiled binaries that include libmpv must comply with the GPL-2.0-or-later
-license, including source-code availability obligations. See:
+under GPL-2.0-or-later. Distributors of compiled binaries that include
+libmpv must comply with the GPL-2.0-or-later license, including
+source-code availability obligations. See:
 https://github.com/mpv-player/mpv/blob/master/Copyright
